@@ -1,7 +1,9 @@
 // pattern: Functional Core
 //! Noncommitting keyless output-owner proposals for the selected codec source clock.
 
-use super::flat7x_au_output::{Flat7xAuAppendProposal, Flat7xAuAppendReceiptCandidate};
+use super::flat7x_au_output::{
+    Flat7xAuAppendProposal, Flat7xAuAppendReceiptCandidate, Flat7xAuOutputLedgerEntry,
+};
 use crate::{
     codec::frame_size::Eac3FrameSize,
     integrity::crc16::eac3_crc16,
@@ -611,6 +613,13 @@ impl OutputOwnerStateReference {
     }
 }
 
+// The pair ledger already binds the exact immutable bytes to both source receipts.
+#[derive(Clone, Copy)]
+enum SourceIntegrity<'a> {
+    Single(&'a [u8; 32]),
+    Pair(&'a Flat7xAuOutputLedgerEntry),
+}
+
 impl OutputOwner {
     pub fn cold(configuration: OutputConfiguration) -> Self {
         let state = OutputState::from_configuration(&configuration);
@@ -627,7 +636,11 @@ impl OutputOwner {
         frame: &[u8],
         declared_frame_sha256: &[u8; 32],
     ) -> Result<OutputSourceProposal, OutputOwnerError> {
-        self.prepare_source_with_pair_integrity(identity, frame, declared_frame_sha256, None)
+        self.prepare_checked_source(
+            identity,
+            frame,
+            SourceIntegrity::Single(declared_frame_sha256),
+        )
     }
 
     /// Prepares one aggregate source from a receipt-validated Flat7x I0+D0 F15 proposal.
@@ -669,13 +682,7 @@ impl OutputOwner {
             i0_identity.dispatch,
             i0_identity.au_index,
         );
-        let frame_sha256 = sha256(pair.bytes());
-        self.prepare_source_with_pair_integrity(
-            identity,
-            pair.bytes(),
-            &frame_sha256,
-            Some(ledger.frame_crc_residuals()),
-        )
+        self.prepare_checked_source(identity, pair.bytes(), SourceIntegrity::Pair(ledger))
     }
 
     /// Advances the Flat7x output source clock for a suppressed source without a frame payload.
@@ -730,12 +737,11 @@ impl OutputOwner {
         ))
     }
 
-    fn prepare_source_with_pair_integrity(
+    fn prepare_checked_source(
         &self,
         identity: OutputSourceIdentity,
         frame: &[u8],
-        declared_frame_sha256: &[u8; 32],
-        pair_frame_crc_residuals: Option<(u16, u16)>,
+        integrity: SourceIntegrity<'_>,
     ) -> Result<OutputSourceProposal, OutputOwnerError> {
         let source = identity.source_index.value();
         if self.state.finalized
@@ -759,25 +765,20 @@ impl OutputOwner {
         if frame.len() != self.configuration.frame_bytes as usize {
             return Err(OutputOwnerError::FrameLength);
         }
-        let frame_sha256 = sha256(frame);
-        if &frame_sha256 != declared_frame_sha256 {
-            return Err(OutputOwnerError::FrameHash);
-        }
-        let crc_residual = match pair_frame_crc_residuals {
-            Some((i0_crc_residual, d0_crc_residual))
-                if i0_crc_residual == 0 && d0_crc_residual == 0 =>
-            {
-                0
-            }
-            Some(_) => return Err(OutputOwnerError::FrameCrc),
-            None => {
-                let residual = eac3_crc16(&frame[2..]);
-                if residual != 0 {
+        let frame_sha256 = match integrity {
+            SourceIntegrity::Pair(ledger) => *ledger.au_sha256(),
+            SourceIntegrity::Single(declared) => {
+                let actual = sha256(frame);
+                if &actual != declared {
+                    return Err(OutputOwnerError::FrameHash);
+                }
+                if eac3_crc16(&frame[2..]) != 0 {
                     return Err(OutputOwnerError::FrameCrc);
                 }
-                residual
+                actual
             }
         };
+        let crc_residual = 0;
 
         let before_state_sha256 = self.state_digest()?;
         let mut after_state = self.state.clone();

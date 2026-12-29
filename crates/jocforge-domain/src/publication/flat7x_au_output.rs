@@ -380,8 +380,6 @@ impl Flat7xAuOutputOwner {
             return Err(Flat7xAuOutputOwnerError::OutputOffsetMismatch);
         }
 
-        let i0_sha256 = Sha256::digest(i0_bytes).into();
-        let d0_sha256 = Sha256::digest(d0_bytes).into();
         let au_sha256 = Sha256::digest(bytes).into();
         let ledger_entry = Flat7xAuOutputLedgerEntry {
             au_index,
@@ -393,8 +391,8 @@ impl Flat7xAuOutputOwner {
             length: self.target.aggregate_frame_bytes(),
             i0_frame_bytes: plan.i0().frame_bytes(),
             d0_frame_bytes: plan.d0().frame_bytes(),
-            i0_sha256,
-            d0_sha256,
+            i0_sha256: receipt_summary.i0_sha256,
+            d0_sha256: receipt_summary.d0_sha256,
             au_sha256,
             f13_owner_generations: receipt_summary.f13_owner_generations,
             f13_zero_slot_sha256: receipt_summary.f13_zero_slot_sha256,
@@ -511,6 +509,8 @@ fn read_container_bits(frame: &[u8], start_bit: u64, len: usize) -> Option<Vec<u
 }
 
 struct Flat7xAuValidatedSourceReceiptSummary {
+    i0_sha256: [u8; 32],
+    d0_sha256: [u8; 32],
     metadata_source_index: CodecSourceIndex,
     metadata_dispatch: JocDispatchIndex,
     metadata_au_index: PublishedAuIndex,
@@ -725,6 +725,8 @@ fn validate_source_receipts(
         return Err(Flat7xAuOutputOwnerError::IntegrityPayloadMismatch);
     }
     Ok(Flat7xAuValidatedSourceReceiptSummary {
+        i0_sha256,
+        d0_sha256,
         metadata_source_index: f13.source_index(),
         metadata_dispatch: f13.dispatch(),
         metadata_au_index: f13
