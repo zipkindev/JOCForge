@@ -333,14 +333,10 @@ impl ProgrammeOutputStaging {
         binding: &ProgrammeOutputBinding,
         pair_proposal: Flat7xAuAppendProposal<'a>,
         output_proposal: ProgrammeOutputSourceProposal,
-    ) -> Result<
-        (Flat7xAuOutputAfterProposal<'a>, OutputSourceAfterProposal),
-        Flat7xPairOutputAppendFailure,
-    > {
+    ) -> Result<OutputSourceAfterProposal, Flat7xPairOutputAppendFailure> {
         let pair_after = self
             .append_flat7x_au(binding, pair_proposal)
             .map_err(Flat7xPairOutputAppendFailure::Output)?;
-        self.flat7x_pair_owner = Some(pair_after.after_owner().clone());
 
         match output_proposal.into_proposal() {
             OutputSourceProposal::Append(append) => {
@@ -351,7 +347,8 @@ impl ProgrammeOutputStaging {
                 let output_after = append
                     .complete(receipt)
                     .map_err(Flat7xPairOutputAppendFailure::OutputOwner)?;
-                Ok((pair_after, output_after))
+                self.flat7x_pair_owner = Some(pair_after.into_after_owner());
+                Ok(output_after)
             }
             OutputSourceProposal::Suppressed(_) => Err(Flat7xPairOutputAppendFailure::OutputOwner(
                 OutputOwnerError::AuOrder,

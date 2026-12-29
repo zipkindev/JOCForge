@@ -7,7 +7,7 @@ use crate::{
     integrity::crc16::eac3_crc16,
     profile::Flat7xI0D0TargetPlan,
     timeline::{CodecSourceIndex, JocDispatchIndex, PublishedAuIndex},
-    transaction::{GtcOwnerId, GtcOwnerReceiptError, GtcOwnerStateSnapshot},
+    transaction::{CanonicalStateBytes, GtcOwnerId, GtcOwnerReceiptError, GtcOwnerStateSnapshot},
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -399,6 +399,14 @@ struct LedgerEntry {
 }
 
 impl LedgerEntry {
+    fn append_bytes(&self, bytes: &mut Vec<u8>) {
+        bytes.extend_from_slice(&self.au_index.value().to_le_bytes());
+        bytes.extend_from_slice(&self.offset.to_le_bytes());
+        bytes.extend_from_slice(&self.length.to_le_bytes());
+        bytes.extend_from_slice(&self.frame_sha256);
+        bytes.extend_from_slice(&self.crc_residual.to_le_bytes());
+    }
+
     fn as_json(&self) -> Value {
         json!({
             "au_index": self.au_index.value(),
@@ -415,6 +423,8 @@ impl LedgerEntry {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct OutputLedger {
     pages: Arc<Vec<Arc<[LedgerEntry]>>>,
+    // Each completed page is immutable. Share its wire bytes between proposals.
+    encoded_pages: Arc<Vec<Arc<[u8]>>>,
     tail: Vec<LedgerEntry>,
 }
 
@@ -436,6 +446,11 @@ impl OutputLedger {
         self.tail.push(entry);
         if self.tail.len() == Self::PAGE_ENTRIES {
             let page = std::mem::take(&mut self.tail);
+            let mut encoded = Vec::with_capacity(Self::PAGE_ENTRIES * 54);
+            for entry in &page {
+                entry.append_bytes(&mut encoded);
+            }
+            Arc::make_mut(&mut self.encoded_pages).push(Arc::from(encoded));
             Arc::make_mut(&mut self.pages).push(Arc::from(page));
         }
     }
@@ -492,7 +507,7 @@ impl OutputState {
         })
     }
 
-    fn canonical_bytes(&self) -> Result<Vec<u8>, OutputOwnerError> {
+    fn header(&self) -> Result<Vec<u8>, OutputOwnerError> {
         let mut bytes = b"OutputStateV1\0".to_vec();
         append_text(&mut bytes, &self.profile_id)?;
         append_text(&mut bytes, &self.attempt_id)?;
@@ -507,15 +522,19 @@ impl OutputState {
                 .map_err(|_| OutputOwnerError::StateEncoding)?
                 .to_le_bytes(),
         );
-        for entry in self.ledger.iter() {
-            bytes.extend_from_slice(&entry.au_index.value().to_le_bytes());
-            bytes.extend_from_slice(&entry.offset.to_le_bytes());
-            bytes.extend_from_slice(&entry.length.to_le_bytes());
-            bytes.extend_from_slice(&entry.frame_sha256);
-            bytes.extend_from_slice(&entry.crc_residual.to_le_bytes());
+        Ok(bytes)
+    }
+
+    fn append_tail(&self, bytes: &mut Vec<u8>) -> Result<(), OutputOwnerError> {
+        for entry in &self.ledger.tail {
+            entry.append_bytes(bytes);
         }
+        self.append_final_fields(bytes)
+    }
+
+    fn append_final_fields(&self, bytes: &mut Vec<u8>) -> Result<(), OutputOwnerError> {
         bytes.push(u8::from(self.finalized));
-        append_text(&mut bytes, &self.product_name)?;
+        append_text(bytes, &self.product_name)?;
         match self.final_product_sha256 {
             Some(sha256) => {
                 bytes.push(1);
@@ -523,15 +542,17 @@ impl OutputState {
             }
             None => bytes.push(0),
         }
+        Ok(())
+    }
+
+    fn canonical_bytes(&self) -> Result<Vec<u8>, OutputOwnerError> {
+        let mut bytes = self.header()?;
+        bytes.reserve(self.ledger.len() * 54);
+        for page in self.ledger.encoded_pages.iter() {
+            bytes.extend_from_slice(page);
+        }
+        self.append_tail(&mut bytes)?;
         Ok(bytes)
-    }
-
-    fn sha256(&self) -> Result<[u8; 32], OutputOwnerError> {
-        Ok(sha256(&self.canonical_bytes()?))
-    }
-
-    fn sha256_hex(&self) -> Result<String, OutputOwnerError> {
-        Ok(hex_lower(&self.sha256()?))
     }
 }
 
@@ -540,6 +561,8 @@ impl OutputState {
 pub struct OutputOwner {
     configuration: OutputConfiguration,
     state: OutputState,
+    // The owner takes a finished snapshot. Only a separate proposal can change it.
+    snapshot: std::sync::OnceLock<Arc<CanonicalStateBytes>>,
 }
 
 /// Read-only GTC state-reference view over the complete canonical OutputStateV1.
@@ -551,7 +574,7 @@ pub struct OutputOwnerStateReference {
     generation: u64,
     state_sha256: [u8; 32],
     cold_sha256: [u8; 32],
-    canonical_bytes: Vec<u8>,
+    canonical: Arc<CanonicalStateBytes>,
 }
 
 impl OutputOwnerStateReference {
@@ -576,19 +599,15 @@ impl OutputOwnerStateReference {
     }
 
     pub fn canonical_bytes(&self) -> &[u8] {
-        &self.canonical_bytes
+        self.canonical.bytes()
     }
 
     /// Adapts a complete OutputOwner state reference to the registered GTC state member.
     ///
     /// This view does not create a production output binding or grant install authority.
     pub fn gtc_snapshot(&self) -> Result<GtcOwnerStateSnapshot<'_>, GtcOwnerReceiptError> {
-        GtcOwnerStateSnapshot::from_canonical_bytes(
-            GtcOwnerId::Output,
-            self.generation,
-            self.cold_sha256,
-            &self.canonical_bytes,
-        )
+        self.canonical
+            .snapshot(GtcOwnerId::Output, self.generation, self.cold_sha256)
     }
 }
 
@@ -598,6 +617,7 @@ impl OutputOwner {
         Self {
             configuration,
             state,
+            snapshot: std::sync::OnceLock::default(),
         }
     }
 
@@ -680,7 +700,7 @@ impl OutputOwner {
         if identity.au_index.is_some() {
             return Err(OutputOwnerError::AuOrder);
         }
-        let before_state_sha256 = self.state.sha256()?;
+        let before_state_sha256 = self.state_digest()?;
         let mut after_state = self.state.clone();
         after_state.generation = after_state
             .generation
@@ -691,7 +711,8 @@ impl OutputOwner {
                 .checked_add(1)
                 .ok_or(OutputOwnerError::CountOverflow)?,
         );
-        let after_state_sha256 = after_state.sha256()?;
+        let canonical = Arc::new(CanonicalStateBytes::new(after_state.canonical_bytes()?));
+        let after_state_sha256 = canonical.digest();
         Ok(OutputSourceProposal::Suppressed(
             OutputSuppressedSourceProposal {
                 receipt: OutputSuppressedSourceReceipt {
@@ -703,6 +724,7 @@ impl OutputOwner {
                 after_owner: Self {
                     configuration: self.configuration.clone(),
                     state: after_state,
+                    snapshot: std::sync::OnceLock::from(canonical),
                 },
             },
         ))
@@ -757,7 +779,7 @@ impl OutputOwner {
             }
         };
 
-        let before_state_sha256 = self.state.sha256()?;
+        let before_state_sha256 = self.state_digest()?;
         let mut after_state = self.state.clone();
         after_state.generation = after_state
             .generation
@@ -770,7 +792,8 @@ impl OutputOwner {
         );
 
         if source < SUPPRESSED_SOURCES {
-            let after_state_sha256 = after_state.sha256()?;
+            let canonical = Arc::new(CanonicalStateBytes::new(after_state.canonical_bytes()?));
+            let after_state_sha256 = canonical.digest();
             return Ok(OutputSourceProposal::Suppressed(
                 OutputSuppressedSourceProposal {
                     receipt: OutputSuppressedSourceReceipt {
@@ -782,6 +805,7 @@ impl OutputOwner {
                     after_owner: Self {
                         configuration: self.configuration.clone(),
                         state: after_state,
+                        snapshot: std::sync::OnceLock::from(canonical),
                     },
                 },
             ));
@@ -812,7 +836,8 @@ impl OutputOwner {
             .ok_or(OutputOwnerError::CountOverflow)?;
         after_state.ledger.push(entry.clone());
 
-        let proposed_after_sha256 = after_state.sha256()?;
+        let canonical = Arc::new(CanonicalStateBytes::new(after_state.canonical_bytes()?));
+        let proposed_after_sha256 = canonical.digest();
         let proposal = OutputAppendProposal {
             attempt_id: self.state.attempt_id.clone(),
             staging_name: self.state.staging_name.clone(),
@@ -826,6 +851,7 @@ impl OutputOwner {
             after_owner: Self {
                 configuration: self.configuration.clone(),
                 state: after_state,
+                snapshot: std::sync::OnceLock::from(canonical),
             },
         };
         Ok(OutputSourceProposal::Append(proposal))
@@ -860,10 +886,10 @@ impl OutputOwner {
             attempt_id: self.state.attempt_id.clone(),
             staging_name: self.state.staging_name.clone(),
             product_name: self.state.product_name.clone(),
-            state_sha256: self.state.sha256()?,
+            state_sha256: self.state_digest()?,
             expected_length: self.state.durable_length,
             ledger_sha256,
-            before_state_sha256: self.state.sha256()?,
+            before_state_sha256: self.state_digest()?,
             configuration: self.configuration.clone(),
             before_state: self.state.clone(),
         })
@@ -874,7 +900,7 @@ impl OutputOwner {
     }
 
     pub fn state_sha256(&self) -> Result<String, OutputOwnerError> {
-        self.state.sha256_hex()
+        Ok(hex_lower(&self.state_digest()?))
     }
 
     /// Read-only GTC parent preflight values; they do not grant state mutation.
@@ -886,20 +912,28 @@ impl OutputOwner {
         self.state.next_source_index
     }
 
+    fn canonical_snapshot(&self) -> Result<&Arc<CanonicalStateBytes>, OutputOwnerError> {
+        if let Some(snapshot) = self.snapshot.get() {
+            return Ok(snapshot);
+        }
+        let snapshot = Arc::new(CanonicalStateBytes::new(self.state.canonical_bytes()?));
+        Ok(self.snapshot.get_or_init(|| snapshot))
+    }
+
     pub fn state_digest(&self) -> Result<[u8; 32], OutputOwnerError> {
-        self.state.sha256()
+        Ok(self.canonical_snapshot()?.digest())
     }
 
     /// Returns the complete immutable owner state under the approved GTC member key.
     pub fn state_reference(&self) -> Result<OutputOwnerStateReference, OutputOwnerError> {
-        let canonical_bytes = self.state.canonical_bytes()?;
+        let canonical = Arc::clone(self.canonical_snapshot()?);
         let cold_state = OutputState::from_configuration(&self.configuration);
         let cold_bytes = cold_state.canonical_bytes()?;
         Ok(OutputOwnerStateReference {
             generation: self.state.generation,
-            state_sha256: sha256(&canonical_bytes),
+            state_sha256: canonical.digest(),
             cold_sha256: sha256(&cold_bytes),
-            canonical_bytes,
+            canonical,
         })
     }
 
@@ -1228,12 +1262,12 @@ impl OutputAppendProposal {
             || !receipt.file_fsync
             || !receipt.durable
             || receipt.proposal_sha256 != self.proposal_sha256()?
-            || self.after_owner.state.sha256()? != self.proposed_after_sha256
+            || self.after_owner.state_digest()? != self.proposed_after_sha256
         {
             return Err(OutputOwnerError::DurableReceipt);
         }
         let after_owner = self.after_owner;
-        let after_sha256 = after_owner.state.sha256()?;
+        let after_sha256 = after_owner.state_digest()?;
         let source_receipt = OutputOwnerCommitReceipt {
             before_sha256: self.before_state_sha256,
             after_sha256,
@@ -1492,6 +1526,7 @@ impl OutputFinalizeProposal {
             after_owner: OutputOwner {
                 configuration: self.configuration,
                 state: after_state,
+                snapshot: std::sync::OnceLock::default(),
             },
             before_state_sha256: self.before_state_sha256,
         })
@@ -1589,11 +1624,7 @@ fn ledger_preimage(ledger: &OutputLedger) -> Result<Vec<u8>, OutputOwnerError> {
             .to_le_bytes(),
     );
     for entry in ledger.iter() {
-        bytes.extend_from_slice(&entry.au_index.value().to_le_bytes());
-        bytes.extend_from_slice(&entry.offset.to_le_bytes());
-        bytes.extend_from_slice(&entry.length.to_le_bytes());
-        bytes.extend_from_slice(&entry.frame_sha256);
-        bytes.extend_from_slice(&entry.crc_residual.to_le_bytes());
+        entry.append_bytes(&mut bytes);
     }
     Ok(bytes)
 }
@@ -1610,6 +1641,76 @@ mod ledger_tests {
             frame_sha256: [hash; 32],
             crc_residual: 0,
         }
+    }
+
+    #[test]
+    fn canonical_pages_match_ordered_entries_across_page_boundaries() {
+        let mut state = OutputState {
+            profile_id: "test".into(),
+            provider_sha256: [5; 32],
+            attempt_id: "test".into(),
+            staging_name: "test".into(),
+            generation: 0,
+            next_source_index: CodecSourceIndex::new(0),
+            published_au_count: 0,
+            durable_length: 0,
+            ledger: OutputLedger::default(),
+            finalized: false,
+            product_name: "test".into(),
+            final_product_sha256: None,
+        };
+        for index in 0..=1025 {
+            if [0, 1, 127, 128, 129, 255, 256, 1025].contains(&index) {
+                let bytes = state.canonical_bytes().unwrap();
+
+                let mut expected = state.header().unwrap();
+                for item in state.ledger.iter() {
+                    item.append_bytes(&mut expected);
+                }
+                state.append_final_fields(&mut expected).unwrap();
+                assert_eq!(bytes, expected);
+            }
+            state.ledger.push(entry(index, index as u8));
+        }
+        state.finalized = true;
+        state.final_product_sha256 = Some([11; 32]);
+        let actual = state.canonical_bytes().unwrap();
+        let mut expected = state.header().unwrap();
+        for item in state.ledger.iter() {
+            item.append_bytes(&mut expected);
+        }
+        state.append_final_fields(&mut expected).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn owner_reuses_only_the_same_immutable_snapshot() {
+        let config = OutputConfiguration::from_provider_json(
+            include_bytes!("../../tests/fixtures/output_owner/synthetic-output-provider.json"),
+            15360,
+            "test",
+            "test.ec3",
+        )
+        .unwrap();
+        let owner = OutputOwner::cold(config);
+        let before = owner.state_reference().unwrap();
+        let again = owner.state_reference().unwrap();
+        assert!(Arc::ptr_eq(&before.canonical, &again.canonical));
+        assert_eq!(before.state_sha256(), &sha256(before.canonical_bytes()));
+        assert_eq!(
+            before.gtc_snapshot().unwrap().state_sha256(),
+            *before.state_sha256()
+        );
+        let mut newer = owner.state.clone();
+        newer.generation = 1;
+        let newer_owner = OutputOwner {
+            configuration: owner.configuration.clone(),
+            state: newer,
+            snapshot: std::sync::OnceLock::default(),
+        };
+        let after = newer_owner.state_reference().unwrap();
+        assert_ne!(before.state_sha256(), after.state_sha256());
+        assert_eq!(after.state_sha256(), &sha256(after.canonical_bytes()));
     }
 
     #[test]

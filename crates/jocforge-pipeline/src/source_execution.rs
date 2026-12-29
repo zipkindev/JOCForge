@@ -1148,7 +1148,7 @@ pub(crate) fn stage_published_pair(
         let (pair_proposal, after_history, _) = f15_pair.into_parts();
         (pair_proposal, after_history)
     };
-    let (_, output_after) = staging
+    let output_after = staging
         .append_flat7x_pair_with_output_proposal(
             output_binding_before,
             pair_proposal,
