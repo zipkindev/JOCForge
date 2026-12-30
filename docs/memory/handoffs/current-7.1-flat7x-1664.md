@@ -1142,3 +1142,30 @@ The 50.20 s overall improvement came from extraction and decoding. The
 encoder took 3.82 s longer. This single run does not establish a speedup
 from serialization. Next, compare alternating builds on the same host and
 image with fresh inputs and separate the encoder timings from source I/O.
+
+## Back-to-back fresh inputs, 2026-12-30
+
+The paired run used the same isolated image, six-CPU cap, 1024 kbps
+Flat7x settings and separate scratch directories (O27CUkXZ). The
+67d1856f baseline ran first (FkUp3hTN), followed by 075f7a9c
+(Kdzy9tFe). Each extracted, decoded and measured the complete input
+without a prior digest or loudness cache. The host had no competing
+conversion or playback at the checks. The production service changed
+versions between runs, but both isolated image tags matched (eGfrFC0S).
+Filesystem caching varied. The baseline label triggered a redundant
+hash command that exited after 0.03 s because extraction had already
+written the report. That time is in the raw total, outside JOCForge.
+
+Seconds, baseline then candidate: extraction 42.67 / 42.02, decoding
+43.48 / 41.82, metering 601 / 594, frame processing 747 / 762,
+JOCForge 1352.96 / 1361.51, encoder CPU 2900.25 / 2930.17, external
+verification 19.27 / 19.12 and total 1458.47 / 1464.57. Both ADM
+digests and programme measurements matched. Each run verified 237,819
+pairs, and direct comparison matched all 974,106,624 bytes (DIvvYriq).
+
+The candidate saved 7 s in metering but took 8.55 s longer in JOCForge
+overall. A single ordered pair cannot separate a small change from
+run-to-run variance. Next, test moving the component rows from the
+consumed parent parts instead of cloning the 90 KiB payload per callback.
+Compare borrowed PCM rows with the current activity and source-flag
+copies, including the padded final frame. Preserve complete state digests.
