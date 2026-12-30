@@ -989,3 +989,29 @@ concurrent video encode. Local evidence: excerpt runs ending 854sB6XU,
 98JvWnjm and GqP5NaMF, full run D0DAnLXT and comparison Fiug6e8T.
 Load and cache residency varied; repeat paired full runs at comparable load
 before attributing a throughput change to packing.
+
+## Native ADM first-pass hashing, 2026-12-30
+
+The opt-in fresh-input path uses a private, attempt-scoped measurement
+identity. It hashes the full RIFF during metering, reparses the same handle,
+checks the metadata and extent, and binds this attempt's measurement to the
+actual digest. The encode pass verifies that digest before finalization. The
+initial scan does not read or write a persistent measurement. An independent
+expected-input-sha256 option supports callers with an existing digest.
+
+Three cold excerpts (7,891 pairs) matched the reference; elapsed times were
+33.385, 11.587 and 11.238 s. The full cold test on Linux with a six-CPU cap,
+1024 kbps and no prior measurement took 42.72 s for packet extraction, 53.58 s
+for decoder export, 1537.45 s for JOCForge including 674 s of metering and
+856 s of frame processing, then 21.17 s for independent verification. Total
+1655.04 s including setup. All 237,819 pairs and 974,106,624 bytes matched.
+Local scratch evidence: 6wJn9WMf, ZmZyt7Vd, firstpass.py and star-firstpass.txt.
+A modified byte was rejected with the expected-digest option on cache hit
+(3zV1Su8x); a wrong digest on a miss also prevented a cache write (AqPKZrZ4).
+
+Requested reads reached 23.33 GB just after metering on a 23.08 GB input,
+consistent with eliminating the separate preflight scan. Average CPU use
+was about 1.36 cores during metering and 2.75 during frame processing.
+No matched cold full control was run, so wall-time savings remain unknown.
+The next profile should isolate independent metering lanes and repeated
+window copies, while retaining the ordered callback history.
