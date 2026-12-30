@@ -99,14 +99,14 @@ struct PostWindowLineage {
 /// ```
 #[must_use]
 pub struct PostWindowRenderProposal {
-    payload: Arc<[FiniteF32]>,
+    payload: Arc<Vec<FiniteF32>>,
     lineage: PostWindowLineage,
 }
 
 /// Linear read-only audio view for CurrentFeatures.
 #[must_use]
 pub struct CurrentFeaturesAudioView {
-    payload: Arc<[FiniteF32]>,
+    payload: Arc<Vec<FiniteF32>>,
     lineage: PostWindowLineage,
 }
 
@@ -114,7 +114,7 @@ pub struct CurrentFeaturesAudioView {
 #[allow(dead_code)]
 #[must_use]
 pub struct SpatialAudioPostWindowView {
-    payload: Arc<[FiniteF32]>,
+    payload: Arc<Vec<FiniteF32>>,
     lineage: PostWindowLineage,
 }
 
@@ -129,17 +129,18 @@ impl PostWindowSamples<'_> {
     fn pack(
         self,
         expected: usize,
-    ) -> Result<(Arc<[FiniteF32]>, AudioPayloadSha256), PostWindowFanoutError> {
+    ) -> Result<(Arc<Vec<FiniteF32>>, AudioPayloadSha256), PostWindowFanoutError> {
         let mut hasher = Sha256::new();
         let mut samples = Vec::with_capacity(expected);
+        // Hash contiguous blocks in source order. The final block may be short.
         let mut bytes = [0; 4096];
-        let mut push = |value: f32| -> Result<(), PostWindowFanoutError> {
-            let sample = FiniteF32::new(value).map_err(map_finite_error)?;
-            let offset = samples.len() % (bytes.len() / 4) * 4;
-            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
-            samples.push(sample);
-            if offset + 4 == bytes.len() {
-                hasher.update(bytes);
+        let mut push = |values: &[u32]| -> Result<(), PostWindowFanoutError> {
+            for chunk in values.chunks(1024) {
+                for (dst, &bits) in bytes.chunks_exact_mut(4).zip(chunk) {
+                    samples.push(FiniteF32::new(f32::from_bits(bits)).map_err(map_finite_error)?);
+                    dst.copy_from_slice(&bits.to_le_bytes());
+                }
+                hasher.update(&bytes[..chunk.len() * 4]);
             }
             Ok(())
         };
@@ -148,8 +149,12 @@ impl PostWindowSamples<'_> {
                 if values.len() != expected {
                     return Err(PostWindowFanoutError::PayloadShape);
                 }
-                for value in values {
-                    push(value)?;
+                for chunk in values.chunks(1024) {
+                    for (dst, &value) in bytes.chunks_exact_mut(4).zip(chunk) {
+                        samples.push(FiniteF32::new(value).map_err(map_finite_error)?);
+                        dst.copy_from_slice(&value.to_le_bytes());
+                    }
+                    hasher.update(&bytes[..chunk.len() * 4]);
                 }
             }
             Self::Rows(rows) => {
@@ -159,14 +164,14 @@ impl PostWindowSamples<'_> {
                     return Err(PostWindowFanoutError::PayloadShape);
                 }
                 for row in rows {
-                    for &word in row {
-                        push(f32::from_bits(word))?;
-                    }
+                    push(row)?;
                 }
             }
         }
-        hasher.update(&bytes[..(samples.len() % (bytes.len() / 4)) * 4]);
-        Ok((samples.into(), AudioPayloadSha256(hasher.finalize().into())))
+        Ok((
+            Arc::new(samples),
+            AudioPayloadSha256(hasher.finalize().into()),
+        ))
     }
 }
 

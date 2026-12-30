@@ -1037,3 +1037,42 @@ outputs matched directly (dmuHNhGe). The requested byte totals were similar,
 but physical read accounting differed. The paired excerpts give weaker
 evidence of a speedup than the single full comparison. Profile the spatial
 component and feature paths before adding more fine-grained dispatch.
+
+## Spatial window and component processing, 2026-12-30
+
+Cold 1024 kbps Flat7x, Linux six-CPU limit, base 5d80feaa. The first
+4,000 metering callbacks (ijKubPMk, spdetail) spent 1.589 s in the joined
+control and audio state finish, 1.086 s on the shared post-window payload,
+0.099 s on source flags, 0.364 s on features, 0.657 s on component preview
+and 0.635 s in the joined reader and component work. These are elapsed
+intervals, not separate CPU totals. The instrumented excerpt matched all
+4,688 reference pairs.
+
+Three fresh-input excerpt totals in seconds, including the encode:
+- eY85lO0A: block packing 43.701, control 45.158.
+- ipBVcSWQ: packing plus state capacity reservation 44.403, control
+  43.609, packing alone 43.389.
+- 5JFMAghj: packing plus sequential component row access 43.979, adding
+  fused feature weighting 44.291, parallel packing 45.734, packing alone
+  45.796.
+- tH7BL42C: combined packing and component changes 46.125, generic
+  packing alone 46.421, control 46.949.
+
+All excerpt outputs matched byte for byte. Retain block packing with one
+shared allocation and contiguous component history reads and writes.
+Keep the existing ordered feature sums and canonical state serialization.
+The short runs varied, so the full comparison alone cannot establish a
+causal speedup. Workspace checks (2QLBzLvS) passed with 1,561 tests and
+5 ignored. Strict Clippy still reports the eight baseline diagnostics.
+
+The fresh full run (8SptCVQ8, star-spatialfresh.txt) took 1513.92 s
+vs 1591.62 s. Extraction took 67.63 vs 45.04 s, decoder export 74.21
+vs 87.70 s and independent verification 19.27 vs 19.57 s. JOCForge
+took 1352.76 vs 1439.12 s, including metering 572 vs 641 s and frame
+processing 774 vs 787 s. The ADM digests and programme measurements
+matched. All 237,819 pairs passed verification and all 974,106,624 bytes
+matched the previous output directly (H1Yj0msL). Both runs used fresh
+extraction, decoding and metering without prior digests or cached results.
+Filesystem caching and competing load can still vary. Next, isolate the
+two state construction paths and their serialization costs with paired
+timings before changing either.
