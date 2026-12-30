@@ -1150,3 +1150,56 @@ and all 974,106,624 bytes matched. The previous four-CPU generic build
 took 1403.75 s. Compiler target and source both changed. OS caches
 were uncontrolled. Next, time the remaining receiver and fitting work
 separately and measure the producer wait after the overlap change.
+
+## Receiver channels and CPU affinity, 2026-12-30
+
+Base fe13ee85, x86-64-v3, fresh 1024 kbps Flat7x, Linux. On the
+4,690-frame excerpt (lkAcncCf, b3nQQ7EQ), receiver work took 2.489 s
+and queue waits totaled 0.734 s. Receiver analysis and surround
+synthesis took 0.394 and 0.425 s. The two overlap with work on the
+consumer. The 4 vs 8 CPU profiles (4x0Z7C0d, PEE3jz0O, xdMAWDA5)
+showed QMF and fitting falling from 3.817 to 2.579 s but receiver
+work staying at 2.497 vs 2.539 s. Queue waits rose from 0.534 to
+1.344 s. Sampled thread CPU totals were 13.26 vs 14.20 s in metering
+and 36.35 vs 41.47 s during frame processing (kpkgGPcv).
+
+Three-excerpt totals in seconds. All candidate bytes matched:
+- Four CPUs, base 40.412, parallel analysis 41.392, surround 39.829,
+  both 40.630. Surround repeats 40.428 vs 40.339 and 39.762 vs 40.809
+  (BwDSELPx, oDCn2EjU).
+- Two excerpts, QMF row reuse 31.899, base 32.208, parallel
+  preconditioning 32.365 and in-place LFE 32.604 (IHLb8Rfx).
+  Ring and delay 32.586, base 31.699, FIR 33.620 (YKE6XwXp).
+  Three excerpts, slot reuse with surround 40.704, base 40.563,
+  QMF row reuse with surround 40.147 (ZjKsQrea).
+- Four CPUs, unrestricted 40.226, four fixed performance cores 42.620,
+  all performance cores 38.845 (9h4mSQoN). Repeat unrestricted 40.510,
+  all performance cores 39.049. Same set at 6 CPUs 38.277, 8 CPUs
+  37.561. QMF row reuse with surround at 4 CPUs 38.458 (QHqXhMyz).
+- Eight CPUs on the performance set, generic v3 37.387, thin LTO
+  38.310, LTO with QMF row reuse and surround 38.429. Four CPUs
+  thin LTO 39.657 (a8Q8drBc). Keep default link settings.
+- Eight CPUs on the performance set, base vs both receiver changes:
+  38.756 vs 37.670, 37.938 vs 37.689, 37.636 vs 37.297, 37.610 vs
+  37.157 (KQpX4s46, uCcyKgj0, 20leWgaB, s8yAjwNI). The first two
+  passes also tested surround alone (37.529 and 38.106), and the first
+  included QMF row reuse plus surround (38.370). Unrestricted 8 CPUs
+  took 40.048 and one thread per performance core took 46.484.
+  Keep the shared CPU set and both independent channel groups.
+
+The eight-CPU build matched all 9,385 audio and 9,385 control state
+records (Kcy50jwF, Krjd9h9S). Workspace checks passed, 1,561 tests
+passed and 5 ignored. Strict Clippy diagnostics were unchanged
+(1K0rvic4). The full fresh run (3WdisXJq) took 37.62 s extraction,
+46.21 s decoding, 1141.21 s encoding including 493 s metering and
+643 s frame processing, and 18.97 s verification. Total 1244.06 s vs
+1325.04 s on the prior four-CPU run. The code and CPU scheduling both
+changed. OS caches were uncontrolled. All 237,819 frame pairs passed
+and all 974,106,624 bytes matched directly. Next, remeasure producer
+waits with both receiver changes and isolate the time spent in the
+ordered frontend and state preparation paths.
+
+The follow-up profile (2OhyDqvd, IpBjha3y) measured 2.272 s in the
+receiver and 1.042 s in consumer queue waits. Analysis fell to 0.234 s
+and surround synthesis to 0.314 s. The remaining critical path includes
+2.567 s of installed frontend work and 1.963 s of audio state creation.
