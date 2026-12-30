@@ -1120,3 +1120,25 @@ under competing load. The slowdown is real, but the comparison cannot
 isolate its cause. Keep this candidate separate from the production
 build. Next, repeat alternating baseline and candidate measurements
 under comparable host load before selecting a release.
+
+## Fresh run under low load, 2026-12-30
+
+The same 075f7a9c candidate as the loaded run used a new scratch directory
+and a six-CPU cap. No competing conversion or playback was active at launch
+(0ORN7shV). Fresh extraction and decoding preceded the complete meter pass.
+No previous digest or measurement was supplied to the encoder. The decoder
+version was unchanged, but the surrounding worker image and filesystem
+cache state differed from the 67d1856f comparison.
+
+The run (JRbd5Tkv, star-idle70.txt) took 1463.72 s vs 1513.92 s at
+67d1856f. Extraction took 50.88 vs 67.63 s, decoding 37.00 vs 74.21 s,
+and independent verification 19.17 vs 19.27 s. JOCForge took 1356.58 vs
+1352.76 s, including metering 608 vs 572 s and frame processing 744 vs
+774 s. Encoder CPU time was 2901.82 vs 2943.35 s. The ADM digest and
+programme measurements matched. All 237,819 frame pairs passed and all
+974,106,624 bytes matched directly (cStecaAj).
+
+The 50.20 s overall improvement came from extraction and decoding. The
+encoder took 3.82 s longer. This single run does not establish a speedup
+from serialization. Next, compare alternating builds on the same host and
+image with fresh inputs and separate the encoder timings from source I/O.
