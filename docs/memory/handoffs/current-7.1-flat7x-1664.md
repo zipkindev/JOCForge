@@ -1076,3 +1076,38 @@ extraction, decoding and metering without prior digests or cached results.
 Filesystem caching and competing load can still vary. Next, isolate the
 two state construction paths and their serialization costs with paired
 timings before changing either.
+
+## Native metering read-ahead, 2026-12-30
+
+Base 67d1856f. Three excerpts spanning about 4.2 minutes, Flat7x at
+1024 kbps, fresh input for each invocation. All output bytes matched.
+Rotating the CPU quota per excerpt gave 44.025, 43.889 and 45.141 s
+at 4, 6 and 8 CPUs respectively (ULilUk7Z). The repeat at 4 and 6
+took 43.605 and 46.296 s (2puP1gCh). These are quota limits, not
+dedicated cores. The timings vary enough to favor testing at four
+without claiming a general optimum.
+
+Four-CPU runs, seconds across the same three excerpts:
+- Minimum fit batch 1 / 4 / 2: 44.297 / 43.876 / 42.984 (jLtbg9iT).
+- Native read-ahead / baseline: 42.978 / 44.278 (cWyfMsWe).
+- Baseline / read-ahead / batch 2: 43.687 / 42.425 / 44.650 (KmZbN8XX).
+- Read-ahead plus batch 2 / read-ahead / baseline: 42.922 / 42.420 /
+  42.683. At six CPUs, baseline / read-ahead / combined: 44.226 /
+  42.798 / 43.077 (kxKrbuOK).
+
+Retain batch 4. The producer stages PCM proposals in a bounded channel.
+The consumer validates cursor identity and advances callback state in
+order. Browser execution remains synchronous. Final read-ahead build,
+4 CPUs, 42.598 s vs 44.452 s. All 9,385 control and 9,385 audio state
+records matched (Tb3xir5C, OD2QOoKD). Workspace checks passed with
+1,561 tests passed and 5 ignored. Strict Clippy diagnostics matched
+the existing baseline (3O3FOkvq).
+
+One fresh full run (Y47r3lOX, mndaWp13) using the four-CPU quota
+took 40.62 s extraction, 43.52 s decoding, 1,300.50 s encoding
+(532 s metering, 764 s frames), 19.07 s verification and 1,403.75 s
+overall. All 237,819 frame pairs passed and all 974,106,624 bytes
+matched. The six-CPU baseline took 1,458.47 s. The full comparison
+varies both quota and code. OS caches were uncontrolled. The benchmark
+binary predates formatting and removal of an unnecessary mut binding.
+Next, isolate frame processing stalls with paired short measurements.
