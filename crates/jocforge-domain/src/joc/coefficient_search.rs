@@ -163,6 +163,7 @@ pub fn search_coefficient_cell_for_carriers<const CARRIER_COUNT: usize>(
         weight_words,
         initial_eligibility,
         None,
+        &mut FitScratch::default(),
     )
 }
 
@@ -176,6 +177,7 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
     weight_words: &[u32; SLOT_COUNT],
     initial_eligibility: [bool; CARRIER_COUNT],
     prepared_carriers: Option<&[f32]>,
+    scratch: &mut FitScratch<CARRIER_COUNT>,
 ) -> Result<CoefficientFitResult<CARRIER_COUNT>, CoefficientSearchError> {
     let iteration_limit =
         u8::try_from(CARRIER_COUNT).map_err(|_| CoefficientSearchError::InputShape)?;
@@ -189,7 +191,18 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
     let wire_mode = if high_band { 3 } else { 1 };
     let precision = CoefficientPrecision::from_wire_mode(wire_mode)
         .map_err(CoefficientSearchError::Quantization)?;
-    let mut candidate_supports = single_channel_supports(initial_eligibility);
+    let FitScratch {
+        samples,
+        scores,
+        supports,
+    } = scratch;
+    scores.clear();
+    let candidate_supports = supports;
+    fill_supports(
+        candidate_supports,
+        [false; CARRIER_COUNT],
+        initial_eligibility,
+    );
     let mut stages = Vec::with_capacity(if high_band {
         2
     } else {
@@ -211,6 +224,7 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
             carrier_words,
             weight_words,
             prepared_carriers,
+            samples,
         ),
         provider,
         equation,
@@ -219,7 +233,7 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
         weight_words,
         precision,
     };
-    let mut scores = Vec::new();
+
     for iteration in 0..iteration_limit {
         if candidate_supports.is_empty() {
             break;
@@ -227,7 +241,7 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
         let mut winner: Option<(usize, Candidate<CARRIER_COUNT>)> = None;
         let mut last_scaled_range_error = None;
         for (candidate_index, support) in candidate_supports.iter().copied().enumerate() {
-            let mut evaluate = || cell.evaluate(support, &mut scores);
+            let mut evaluate = || cell.evaluate(support, scores);
             let result = if high_band {
                 let channel = support
                     .iter()
@@ -299,7 +313,11 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
 
         if high_band {
             if iteration == 0 {
-                candidate_supports = single_channel_supports([true; CARRIER_COUNT]);
+                fill_supports(
+                    candidate_supports,
+                    [false; CARRIER_COUNT],
+                    [true; CARRIER_COUNT],
+                );
                 continue;
             }
             break;
@@ -307,7 +325,11 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
         if winner.support.iter().all(|enabled| *enabled) {
             break;
         }
-        candidate_supports = add_one_channel_supports(winner.support);
+        fill_supports(
+            candidate_supports,
+            winner.support,
+            winner.support.map(|active| !active),
+        );
     }
 
     Ok(CoefficientFitResult {
@@ -425,13 +447,13 @@ impl<const CARRIER_COUNT: usize> FitCell<'_, CARRIER_COUNT> {
 /// Slot-major complex samples packed once per cell. All support candidates reuse
 /// the weighted inputs, both target energies, and the scratch for the predicted row.
 struct WeightedFitBand<'a> {
-    target: Vec<f32>,
+    target: &'a [f32],
     carriers: Cow<'a, [f32]>,
     slot_width: usize,
     target_energy: f32,
     score_target_energy: f64,
-    model: Vec<f32>,
-    residual: Vec<f64>,
+    model: &'a mut [f32],
+    residual: &'a mut [f64],
 }
 
 const COMPLEX_ROW_WORDS: usize = SLOT_COUNT * BIN_COUNT * 2;
@@ -479,6 +501,7 @@ impl<'a> WeightedFitBand<'a> {
         carrier_words: &[u32],
         weight_words: &[u32; SLOT_COUNT],
         prepared_carriers: Option<&'a [f32]>,
+        scratch: &'a mut SampleScratch,
     ) -> Option<Self> {
         if target_words.len() != 15 * COMPLEX_ROW_WORDS
             || carrier_words.len() != C * COMPLEX_ROW_WORDS
@@ -489,12 +512,14 @@ impl<'a> WeightedFitBand<'a> {
         let slot_width = components.len();
         let samples = SLOT_COUNT * slot_width;
         let object = usize::from(equation.object());
-        let mut target = Vec::with_capacity(samples);
+        let target = &mut scratch.target;
+        target.clear();
+        target.reserve(samples);
         pack_weighted_band(
             &target_words[object * COMPLEX_ROW_WORDS..(object + 1) * COMPLEX_ROW_WORDS],
             weight_words,
             components,
-            &mut target,
+            target,
         );
         // Standalone callers can pass different source windows from the equation input.
         if target.iter().any(|x| !x.is_finite()) {
@@ -508,19 +533,21 @@ impl<'a> WeightedFitBand<'a> {
                 weight_words,
             )?),
         };
-        let target_energy = normalization_energy(&target, slot_width);
+        let target_energy = normalization_energy(target, slot_width);
         let score_target_energy = target.iter().fold(0., |sum, &x| {
             let x = f64::from(x);
             sum + x * x
         });
+        scratch.model.resize(samples, 0.);
+        scratch.residual.resize(samples, 0.);
         Some(Self {
             target,
             carriers,
             slot_width,
             target_energy,
             score_target_energy,
-            model: vec![0.; samples],
-            residual: vec![0.; samples],
+            model: &mut scratch.model,
+            residual: &mut scratch.residual,
         })
     }
 
@@ -554,7 +581,7 @@ impl<'a> WeightedFitBand<'a> {
         if empty {
             0.
         } else {
-            normalization_energy(&self.model, self.slot_width)
+            normalization_energy(self.model, self.slot_width)
         }
     }
 
@@ -578,7 +605,7 @@ impl<'a> WeightedFitBand<'a> {
                 continue;
             }
             if empty {
-                for ((y, &t), &x) in self.residual.iter_mut().zip(&self.target).zip(carrier) {
+                for ((y, &t), &x) in self.residual.iter_mut().zip(self.target).zip(carrier) {
                     *y = -f64::from(t) + f64::from(x) * a;
                 }
                 empty = false;
@@ -598,7 +625,7 @@ impl<'a> WeightedFitBand<'a> {
         }
         let mut error = 0.;
         let mut model_energy = 0.;
-        for (&r, &t) in self.residual.iter().zip(&self.target) {
+        for (&r, &t) in self.residual.iter().zip(self.target) {
             let model = r - (-f64::from(t));
             error += r * r;
             model_energy += model * model;
@@ -613,34 +640,34 @@ fn normalization_energy(samples: &[f32], slot_width: usize) -> f32 {
     })
 }
 
-fn single_channel_supports<const CARRIER_COUNT: usize>(
-    eligibility: [bool; CARRIER_COUNT],
-) -> Vec<[bool; CARRIER_COUNT]> {
-    eligibility
-        .into_iter()
-        .enumerate()
-        .filter(|(_, enabled)| *enabled)
-        .map(|(channel, _)| {
-            let mut support = [false; CARRIER_COUNT];
-            support[channel] = true;
-            support
-        })
-        .collect()
+/// One workspace per parallel task. No values from one cell are used in another.
+#[derive(Default)]
+pub(super) struct FitScratch<const C: usize> {
+    samples: SampleScratch,
+    scores: Vec<([u32; C], FitScoreEvaluation)>,
+    supports: Vec<[bool; C]>,
 }
 
-fn add_one_channel_supports<const CARRIER_COUNT: usize>(
-    current: [bool; CARRIER_COUNT],
-) -> Vec<[bool; CARRIER_COUNT]> {
-    current
-        .iter()
-        .enumerate()
-        .filter(|(_, enabled)| !**enabled)
-        .map(|(channel, _)| {
+#[derive(Default)]
+struct SampleScratch {
+    target: Vec<f32>,
+    model: Vec<f32>,
+    residual: Vec<f64>,
+}
+
+fn fill_supports<const C: usize>(
+    out: &mut Vec<[bool; C]>,
+    current: [bool; C],
+    eligible: [bool; C],
+) {
+    out.clear();
+    for (channel, enabled) in eligible.into_iter().enumerate() {
+        if enabled {
             let mut support = current;
             support[channel] = true;
-            support
-        })
-        .collect()
+            out.push(support);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -661,7 +688,8 @@ mod tests {
 
     #[test]
     fn seven_carrier_support_growth_uses_target_role_order() {
-        let candidates = single_channel_supports([true; 7]);
+        let mut candidates = Vec::new();
+        fill_supports(&mut candidates, [false; 7], [true; 7]);
         assert_eq!(candidates.len(), 7);
         assert_eq!(
             candidates[0],
@@ -672,7 +700,12 @@ mod tests {
             [false, false, false, false, false, false, true]
         );
 
-        let expanded = add_one_channel_supports(candidates[0]);
+        let mut expanded = Vec::new();
+        fill_supports(
+            &mut expanded,
+            candidates[0],
+            candidates[0].map(|active| !active),
+        );
         assert_eq!(expanded.len(), 6);
         assert_eq!(expanded[0], [true, true, false, false, false, false, false]);
     }
@@ -711,6 +744,7 @@ mod tests {
                     &weights,
                     eligibility,
                     Some(&packed),
+                    &mut FitScratch::default(),
                 ),
             );
             if !eligibility.iter().any(|enabled| *enabled) {
