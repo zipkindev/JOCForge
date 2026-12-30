@@ -1096,10 +1096,10 @@ fn finish_spatial_production_callback(
                 callback_phase,
                 source_cursor_samples: parts.source_cursor,
                 normal_callbacks: parts.normal_callbacks,
-                source_pcm_rows: parts.source_pcm_rows,
+                source_pcm_bits: parts.source_pcm_rows.into_iter().flatten().collect(),
                 control38_rows,
                 regular_raw_history_bits: parts.regular_raw_history_bits,
-                previous_current_rows_bits: parts.current_rows_bits,
+                previous_current_rows_bits: parts.current_rows_bits.into(),
                 diffusion_tails: parts.diffusion_after.into_iter().collect(),
                 reader_target_state,
                 projection: spatial_control_projection,
@@ -1239,15 +1239,10 @@ fn finish_meter_spatial_production_callback(
                     callback_phase,
                     source_cursor_samples: projection.source_cursor,
                     normal_callbacks: source_snapshot.normal_callbacks(),
-                    source_pcm_rows: projection.previous_pcm_rows,
+                    source_pcm_bits: projection.previous_pcm_rows,
                     control38_rows,
                     regular_raw_history_bits: current_regular_raw_history(&frontend.frontend),
-                    previous_current_rows_bits: projection
-                        .previous_current_rows
-                        .into_iter()
-                        .flatten()
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
+                    previous_current_rows_bits: projection.previous_current_rows,
                     diffusion_tails: diffusion_after,
                     reader_target_state,
                     projection: spatial_control_projection,
@@ -1496,29 +1491,18 @@ fn flatten_target_xyz(xyz: [[u32; 3]; 15]) -> [u32; 45] {
 fn installed48_bits(
     frontend: &SpatialProductionFrontend,
 ) -> Result<Vec<u32>, SpatialProductionCallbackError> {
-    let rows = frontend
-        .spatial_audio
-        .source_axis()
-        .source_ids()
-        .iter()
-        .copied()
-        .map(|source| {
-            frontend
-                .spatial_audio
-                .source_samples(source)
-                .ok_or(SpatialProductionCallbackError::CallbackIdentity)
-                .map(|samples| {
-                    samples
-                        .iter()
-                        .map(|sample| sample.to_bits())
-                        .collect::<Vec<_>>()
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    if rows.iter().any(|row| row.len() != 3_072) {
-        return Err(SpatialProductionCallbackError::CallbackIdentity);
+    let audio = &frontend.spatial_audio;
+    let mut bits = Vec::with_capacity(audio.sample_count());
+    for &source in audio.source_axis().source_ids() {
+        let samples = audio
+            .source_samples(source)
+            .ok_or(SpatialProductionCallbackError::CallbackIdentity)?;
+        if samples.len() != 3072 {
+            return Err(SpatialProductionCallbackError::CallbackIdentity);
+        }
+        bits.extend(samples.iter().map(|sample| sample.to_bits()));
     }
-    Ok(rows.into_iter().flatten().collect())
+    Ok(bits)
 }
 
 #[cfg(test)]

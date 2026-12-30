@@ -1015,3 +1015,25 @@ was about 1.36 cores during metering and 2.75 during frame processing.
 No matched cold full control was run, so wall-time savings remain unknown.
 The next profile should isolate independent metering lanes and repeated
 window copies, while retaining the ordered callback history.
+
+## Meter window sharing, 2026-12-30
+
+Cold 1024 kbps Flat7x, Linux six-CPU limit. The instrumented excerpt
+(jcdc0ZNt, 4,000 callbacks) spent 3.10 s in frontend features and 4.40 s
+in spatial processing. True-peak and energy filtering took 0.41 s combined.
+Three-excerpt elapsed totals in seconds, including the complete fresh-input
+encode, were 50.093 vs 51.773 for shared windows vs control (d6w6AJ4M),
+57.398 for parallel true-peak and energy filters and 52.089 for parallel
+mixing vs 50.609 control (zjxdZf3A), and 51.602 for shared windows with
+parallel mixing vs 49.223 for shared windows alone and 49.711 control
+(fKb1n1t8). All bytes matched. Only window sharing was retained.
+
+The fresh full run (EOnL7PkL, star-meterwindow.txt) took 1591.62 s vs
+1655.04 s at b1be509d. Extraction took 45.04 vs 42.72 s and decoding
+87.70 vs 53.58 s. JOCForge took 1439.12 vs 1537.45 s including metering
+641 vs 674 s and frame processing 787 vs 856 s. External verification
+took 19.57 vs 21.17 s. All 237,819 pairs passed and the 974,106,624-byte
+outputs matched directly (dmuHNhGe). The requested byte totals were similar,
+but physical read accounting differed. The paired excerpts give weaker
+evidence of a speedup than the single full comparison. Profile the spatial
+component and feature paths before adding more fine-grained dispatch.
