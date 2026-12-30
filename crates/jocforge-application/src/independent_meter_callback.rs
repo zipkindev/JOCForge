@@ -571,27 +571,19 @@ fn stage_independent_meter_normal_features(
         spatial_control_before,
     )
     .map_err(IndependentMeterG0Error::SourceFlags)?;
-    let current_pcm = source_view
-        .physical_rows()
-        .iter()
-        .map(|row| row.iter().copied().map(f32::from_bits).collect())
-        .collect();
-    let activity_pcm_rows = activity_pcm_rows_for_normal_callback(source_view)?;
+    let current_pcm = CurrentHostPcm::from_words(source_view.physical_rows())
+        .map_err(IndependentMeterG0Error::SourceFlags)?;
     let activity = PrimaryInstalled48ActivityProducer::new_meter(&normal_stage.source_map)
         .map_err(IndependentMeterG0Error::Activity)?
-        .produce_next(
+        .produce_meter_normal(
             &normal_stage.source_map,
             previous.primary_activity_after(),
-            PrimaryActivityInput::NormalRead {
-                reader_relative_sample: AdmSampleIndex::new(
-                    source_view.source_cursor_before().value(),
-                ),
-                pcm_word_rows: activity_pcm_rows,
-            },
+            AdmSampleIndex::new(source_view.source_cursor_before().value()),
+            &current_pcm,
         )
         .map_err(IndependentMeterG0Error::Activity)?;
     let source_flags = SourceFlagsInput::from_primary_regular_source_controls(
-        CurrentHostPcm::new(current_pcm).map_err(IndependentMeterG0Error::SourceFlags)?,
+        current_pcm,
         Some(before_history),
         source_projection,
         PrefixWriterSet::new(activity.output().prefix_writer_indices().to_vec())
@@ -715,7 +707,6 @@ fn finish_independent_meter_normal_callback(
         meter_binding,
     )
     .map_err(IndependentMeterG0Error::MeterGtc)?;
-    let component_rows = spatial_stage.component_rows().clone();
     let reader_target_controls = spatial_stage.reader_target_controls().clone();
     let spatial_parts = spatial_stage.into_parent_parts();
 
@@ -749,7 +740,7 @@ fn finish_independent_meter_normal_callback(
         installed48_after: spatial_parts.installed48_after,
         spatial_control,
         spatial_audio,
-        component_rows,
+        component_rows: spatial_parts.component_rows,
         reader_target_controls,
         fresh_zero_controls: normal_stage.fresh_zero_controls,
         fresh_zero_adm_controls: normal_stage.fresh_zero_adm_controls,
@@ -826,7 +817,6 @@ pub fn stage_independent_meter_fresh_zero_drain_callback(
     )
     .map_err(IndependentMeterG0Error::MeterGtc)?;
 
-    let component_rows = spatial_stage.component_rows().clone();
     let reader_target_controls = spatial_stage.reader_target_controls().clone();
     let spatial_parts = spatial_stage.into_parent_parts();
     let spatial_control_staged = spatial_control_before
@@ -856,7 +846,7 @@ pub fn stage_independent_meter_fresh_zero_drain_callback(
         installed48_after: spatial_parts.installed48_after,
         spatial_control,
         spatial_audio,
-        component_rows,
+        component_rows: spatial_parts.component_rows,
         reader_target_controls,
         fresh_zero_controls: previous.fresh_zero_controls,
         fresh_zero_adm_controls: previous.fresh_zero_adm_controls,
@@ -942,11 +932,8 @@ fn stage_independent_meter_fresh_zero_features(
         spatial_control_before,
     )
     .map_err(IndependentMeterG0Error::SourceFlags)?;
-    let zero_pcm = source_view
-        .physical_rows()
-        .iter()
-        .map(|row| row.iter().copied().map(f32::from_bits).collect())
-        .collect();
+    let zero_pcm = CurrentHostPcm::from_words(source_view.physical_rows())
+        .map_err(IndependentMeterG0Error::SourceFlags)?;
     let activity_producer = PrimaryInstalled48ActivityProducer::new_meter(source_map)
         .map_err(IndependentMeterG0Error::Activity)?;
     let activity = activity_producer
@@ -959,7 +946,7 @@ fn stage_independent_meter_fresh_zero_features(
         )
         .map_err(IndependentMeterG0Error::Activity)?;
     let source_flags = SourceFlagsInput::from_primary_regular_source_controls(
-        CurrentHostPcm::new(zero_pcm).map_err(IndependentMeterG0Error::SourceFlags)?,
+        zero_pcm,
         Some(before_history),
         source_projection,
         PrefixWriterSet::new(activity.output().prefix_writer_indices().to_vec())
@@ -1158,11 +1145,8 @@ fn stage_independent_meter_g0_features(
     let before_history =
         BeforeRegularHistory::from_owner(&normal_stage.spatial_control, source_projection.route())
             .map_err(IndependentMeterG0Error::SourceFlags)?;
-    let current_pcm = source_view
-        .physical_rows()
-        .iter()
-        .map(|row| row.iter().copied().map(f32::from_bits).collect())
-        .collect();
+    let current_pcm = CurrentHostPcm::from_words(source_view.physical_rows())
+        .map_err(IndependentMeterG0Error::SourceFlags)?;
     let normal_source = normal_stage
         .normal_source
         .as_ref()
@@ -1187,21 +1171,16 @@ fn stage_independent_meter_g0_features(
     let activity_before = activity_producer
         .cold_state()
         .map_err(IndependentMeterG0Error::Activity)?;
-    let activity_pcm_rows = activity_pcm_rows_for_normal_callback(source_view)?;
     let activity = activity_producer
-        .produce_next(
+        .produce_meter_normal(
             &normal_stage.source_map,
             &activity_before,
-            PrimaryActivityInput::NormalRead {
-                reader_relative_sample: AdmSampleIndex::new(
-                    source_view.source_cursor_before().value(),
-                ),
-                pcm_word_rows: activity_pcm_rows,
-            },
+            AdmSampleIndex::new(source_view.source_cursor_before().value()),
+            &current_pcm,
         )
         .map_err(IndependentMeterG0Error::Activity)?;
     let source_flags = SourceFlagsInput::from_primary_regular_source_controls(
-        CurrentHostPcm::new(current_pcm).map_err(IndependentMeterG0Error::SourceFlags)?,
+        current_pcm,
         Some(before_history),
         source_projection,
         PrefixWriterSet::new(activity.output().prefix_writer_indices().to_vec())
@@ -1322,7 +1301,6 @@ fn finish_independent_meter_g0_callback(
     )
     .map_err(IndependentMeterG0Error::MeterGtc)?;
 
-    let component_rows = spatial_stage.component_rows().clone();
     let reader_target_controls = spatial_stage.reader_target_controls().clone();
     let spatial_parts = spatial_stage.into_parent_parts();
     let spatial_control_staged = normal_stage
@@ -1360,7 +1338,7 @@ fn finish_independent_meter_g0_callback(
         spatial_audio,
         fresh_zero_controls: normal_stage.fresh_zero_controls,
         fresh_zero_adm_controls: normal_stage.fresh_zero_adm_controls,
-        component_rows,
+        component_rows: spatial_parts.component_rows,
         reader_target_controls,
         source_receipt,
         meter,
@@ -1392,29 +1370,6 @@ fn validate_callback_identity(
         return Err(IndependentMeterG0Error::PreparedIdentityMismatch);
     }
     Ok(())
-}
-
-fn activity_pcm_rows_for_normal_callback(
-    source_view: &MeterSourceCallbackView<'_>,
-) -> Result<Vec<Vec<u32>>, IndependentMeterG0Error> {
-    let actual_samples = usize::try_from(source_view.host_input_count().value())
-        .map_err(|_| IndependentMeterG0Error::Activity(PrimaryActivityError::ReaderFrameShape))?;
-    if actual_samples == 0 {
-        return Err(IndependentMeterG0Error::Activity(
-            PrimaryActivityError::ReaderFrameShape,
-        ));
-    }
-    source_view
-        .physical_rows()
-        .iter()
-        .map(|row| {
-            row.get(..actual_samples)
-                .map(<[u32]>::to_vec)
-                .ok_or(IndependentMeterG0Error::Activity(
-                    PrimaryActivityError::ReaderFrameShape,
-                ))
-        })
-        .collect()
 }
 
 fn validate_normal_callback_identity(

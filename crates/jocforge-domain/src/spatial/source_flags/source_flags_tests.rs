@@ -745,6 +745,32 @@ mod tests {
     }
 
     #[test]
+    fn pcm_words_match_float_input_receipt_and_reject_invalid_rows() {
+        let mut rows = vec![vec![0_u32; FRAME_SAMPLES]; HOST_CHANNELS];
+        rows[0][0] = (-0.0_f32).to_bits();
+        rows[1][FRAME_SAMPLES - 1] = 0.625_f32.to_bits();
+        let floats = rows
+            .iter()
+            .map(|row| row.iter().copied().map(f32::from_bits).collect())
+            .collect();
+        let expected = CurrentHostPcm::new(floats).unwrap();
+        let actual = CurrentHostPcm::from_words(&rows).unwrap();
+        assert_eq!(actual.receipt_sha256, expected.receipt_sha256);
+        assert_eq!(actual.row_bits(0), rows[0]);
+        rows[0][0] = f32::INFINITY.to_bits();
+        assert_eq!(
+            CurrentHostPcm::from_words(&rows).err(),
+            Some(SourceFlagsError::NonfinitePcm)
+        );
+        rows[0][0] = 0;
+        rows[1].pop();
+        assert_eq!(
+            CurrentHostPcm::from_words(&rows).err(),
+            Some(SourceFlagsError::PcmShape)
+        );
+    }
+
+    #[test]
     fn raw_history_proposal_preserves_signed_zero_before_flag_processing() {
         let machine = selected_machine();
         let case = &vectors()["positive_cases"][9];

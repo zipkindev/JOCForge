@@ -9,8 +9,11 @@ use crate::spatial::installed48_source_map::{
     Installed48PostRouteRow, Installed48SourceMap, PrimaryPrefixRoute, field_masks_hex,
 };
 use crate::spatial::prefix_membership::PrefixMembershipProducer;
-use crate::spatial::source_flags::{triangle_activity_witness, triangle_window};
+use crate::spatial::source_flags::{
+    CurrentHostPcm, FiniteFrame, triangle_activity_witness, triangle_window,
+};
 use crate::timeline::{AdmSampleIndex, FrontendCallbackIndex};
+use std::sync::Arc;
 
 const FRAME_SAMPLES: usize = 1_536;
 const CACHED_DRAIN_CALLBACKS: u64 = 4;
@@ -88,6 +91,14 @@ pub enum PrimaryActivityInput {
     CachedDrain,
     FreshZeroInputDrain {
         pcm_word_rows: Vec<Vec<u32>>,
+    },
+}
+
+enum ActivityInput<'a> {
+    Owned(PrimaryActivityInput),
+    MeterNormal {
+        reader_relative_sample: AdmSampleIndex,
+        pcm: &'a CurrentHostPcm,
     },
 }
 
@@ -326,6 +337,36 @@ impl PrimaryInstalled48ActivityProducer {
         before: &PrimaryActivityState,
         input: PrimaryActivityInput,
     ) -> Result<PrimaryActivityProposal, PrimaryActivityError> {
+        self.produce(source_map, before, ActivityInput::Owned(input))
+    }
+
+    /// Share the reader's validated, zero-padded frame with source flags.
+    pub fn produce_meter_normal(
+        &self,
+        source_map: &Installed48SourceMap,
+        before: &PrimaryActivityState,
+        reader_relative_sample: AdmSampleIndex,
+        pcm: &CurrentHostPcm,
+    ) -> Result<PrimaryActivityProposal, PrimaryActivityError> {
+        if self.drain_policy != ActivityDrainPolicy::FreshZeroInput {
+            return Err(PrimaryActivityError::CallbackPhase);
+        }
+        self.produce(
+            source_map,
+            before,
+            ActivityInput::MeterNormal {
+                reader_relative_sample,
+                pcm,
+            },
+        )
+    }
+
+    fn produce(
+        &self,
+        source_map: &Installed48SourceMap,
+        before: &PrimaryActivityState,
+        input: ActivityInput<'_>,
+    ) -> Result<PrimaryActivityProposal, PrimaryActivityError> {
         if before.source_receipt_sha256 != self.source_receipt_sha256
             || before.source_samples != self.source_samples
             || before.normal_callback_count != self.normal_callback_count
@@ -365,13 +406,18 @@ impl PrimaryInstalled48ActivityProducer {
             after_cursor,
             after_last_start,
         ) = match (expected_phase, input) {
-            (
-                PrimaryActivityPhase::NormalRead,
-                PrimaryActivityInput::NormalRead {
-                    reader_relative_sample,
-                    pcm_word_rows,
-                },
-            ) => {
+            (PrimaryActivityPhase::NormalRead, input) => {
+                let reader_relative_sample = match &input {
+                    ActivityInput::Owned(PrimaryActivityInput::NormalRead {
+                        reader_relative_sample,
+                        ..
+                    })
+                    | ActivityInput::MeterNormal {
+                        reader_relative_sample,
+                        ..
+                    } => *reader_relative_sample,
+                    ActivityInput::Owned(_) => return Err(PrimaryActivityError::CallbackPhase),
+                };
                 if reader_relative_sample.value() != before.reader_cursor.value()
                     || reader_relative_sample.value() >= self.source_samples
                 {
@@ -379,11 +425,30 @@ impl PrimaryInstalled48ActivityProducer {
                 }
                 let remaining = self.source_samples - before.reader_cursor.value();
                 let expected_samples = remaining.min(FRAME_SAMPLES as u64) as usize;
-                let frame = PrimaryAudioFrame::from_normal_read(
-                    pcm_word_rows,
-                    expected_samples,
-                    self.physical_host_count,
-                )?;
+                let frame = match input {
+                    ActivityInput::Owned(PrimaryActivityInput::NormalRead {
+                        pcm_word_rows,
+                        ..
+                    }) => PrimaryAudioFrame::from_normal_read(
+                        pcm_word_rows,
+                        expected_samples,
+                        self.physical_host_count,
+                    )?,
+                    ActivityInput::MeterNormal { pcm, .. } => {
+                        let channels = pcm.shared_rows();
+                        if channels.len() != self.physical_host_count
+                            || channels.iter().any(|row| {
+                                row[expected_samples..]
+                                    .iter()
+                                    .any(|sample| sample.to_bits() != 0)
+                            })
+                        {
+                            return Err(PrimaryActivityError::ReaderFrameShape);
+                        }
+                        PrimaryAudioFrame { channels }
+                    }
+                    ActivityInput::Owned(_) => return Err(PrimaryActivityError::CallbackPhase),
+                };
                 let after_cursor = AdmSampleIndex::new(
                     before
                         .reader_cursor
@@ -396,7 +461,7 @@ impl PrimaryInstalled48ActivityProducer {
                     ActivityDrainPolicy::FreshZeroInput => None,
                 };
                 (
-                    frame.clone(),
+                    frame,
                     after_cache,
                     expected_samples,
                     Some(FrontendCallbackIndex::new(callback)),
@@ -405,7 +470,10 @@ impl PrimaryInstalled48ActivityProducer {
                     Some(reader_relative_sample),
                 )
             }
-            (PrimaryActivityPhase::CachedDrain, PrimaryActivityInput::CachedDrain) => {
+            (
+                PrimaryActivityPhase::CachedDrain,
+                ActivityInput::Owned(PrimaryActivityInput::CachedDrain),
+            ) => {
                 if before.reader_cursor.value() != self.source_samples {
                     return Err(PrimaryActivityError::ReaderPosition);
                 }
@@ -429,7 +497,7 @@ impl PrimaryInstalled48ActivityProducer {
             }
             (
                 PrimaryActivityPhase::FreshZeroInputDrain,
-                PrimaryActivityInput::FreshZeroInputDrain { pcm_word_rows },
+                ActivityInput::Owned(PrimaryActivityInput::FreshZeroInputDrain { pcm_word_rows }),
             ) => {
                 if before.reader_cursor.value() != self.source_samples {
                     return Err(PrimaryActivityError::ReaderPosition);
@@ -546,22 +614,9 @@ fn produce_quiet_regular_rows(
     Ok(quiet_regular_rows)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct PrimaryAudioFrame {
-    channels: Box<[Box<[FiniteF32]>]>,
-}
-
-impl Clone for PrimaryAudioFrame {
-    fn clone(&self) -> Self {
-        Self {
-            channels: self
-                .channels
-                .iter()
-                .map(|row| row.to_vec().into_boxed_slice())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        }
-    }
+    channels: Arc<[FiniteFrame]>,
 }
 
 impl PrimaryAudioFrame {
@@ -604,17 +659,22 @@ impl PrimaryAudioFrame {
                 );
             }
             values.resize(FRAME_SAMPLES, positive_zero);
-            channels.push(values.into_boxed_slice());
+            channels.push(
+                values
+                    .into_boxed_slice()
+                    .try_into()
+                    .map_err(|_| PrimaryActivityError::ReaderFrameShape)?,
+            );
         }
         Ok(Self {
-            channels: channels.into_boxed_slice(),
+            channels: channels.into(),
         })
     }
 
     fn channel(&self, physical_host: u8) -> Result<&[FiniteF32], PrimaryActivityError> {
         self.channels
             .get(usize::from(physical_host))
-            .map(Box::as_ref)
+            .map(|row| &row[..])
             .ok_or(PrimaryActivityError::ReaderFrameShape)
     }
 }
@@ -692,6 +752,48 @@ mod meter_zero_drain_tests {
         state.regular_history = fresh_history(regular_source_count).unwrap();
         state.cached_frame = None;
         state
+    }
+
+    #[test]
+    fn borrowed_meter_frame_matches_short_final_read_and_rejects_bad_padding() {
+        let map = source_map();
+        let producer = PrimaryInstalled48ActivityProducer::new_meter(&map).unwrap();
+        let mut before = at_meter_drain_boundary(&producer);
+        let last = producer.normal_callback_count - 1;
+        let start = last * FRAME_SAMPLES as u64;
+        let count = (producer.source_samples - start) as usize;
+        assert!((1..FRAME_SAMPLES).contains(&count));
+        before.next_callback = FrontendCallbackIndex::new(last as u32);
+        before.reader_cursor = AdmSampleIndex::new(start);
+        let mut rows = fresh_zero_rows();
+        rows[0][0] = (-0.0_f32).to_bits();
+        rows[1][count - 1] = 0.5_f32.to_bits();
+        let input = CurrentHostPcm::from_words(&rows).unwrap();
+        let borrowed = producer
+            .produce_meter_normal(&map, &before, before.reader_cursor, &input)
+            .unwrap();
+        let owned = producer
+            .produce_next(
+                &map,
+                &before,
+                PrimaryActivityInput::NormalRead {
+                    reader_relative_sample: before.reader_cursor,
+                    pcm_word_rows: rows.iter().map(|row| row[..count].to_vec()).collect(),
+                },
+            )
+            .unwrap();
+        assert_eq!(borrowed.output(), owned.output());
+        assert_eq!(borrowed.into_parts().1, owned.into_parts().1);
+
+        rows[1][count] = (-0.0_f32).to_bits();
+        let invalid = CurrentHostPcm::from_words(&rows).unwrap();
+        assert_eq!(
+            producer
+                .produce_meter_normal(&map, &before, before.reader_cursor, &invalid)
+                .err(),
+            Some(PrimaryActivityError::ReaderFrameShape)
+        );
+        assert_eq!(before.reader_cursor, AdmSampleIndex::new(start));
     }
 
     #[test]

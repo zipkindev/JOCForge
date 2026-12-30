@@ -1076,3 +1076,27 @@ extraction, decoding and metering without prior digests or cached results.
 Filesystem caching and competing load can still vary. Next, isolate the
 two state construction paths and their serialization costs with paired
 timings before changing either.
+
+## Meter component ownership and shared PCM
+
+Tested from 67d1856f, separately from the control serialization trial
+in 5a0ee460. Move component rows out of the consumed proposal at all
+three meter sites. Build one validated finite host frame from PCM words
+and share it between activity and flags. Preserve the owned activity API,
+signed zero and canonical receipts. Reject nonzero final-frame padding.
+
+Fresh encodes across three excerpts, seconds (baseline / candidate):
+component move 44.657 / 43.945, shared PCM 44.410 / 44.222, combined
+43.902 / 45.145. All bytes matched. A scratch-only trace matched all
+9,385 audio and 9,385 control state records. Workspace checks passed
+with 1,563 tests passed and 5 ignored. Strict Clippy diagnostics matched
+the existing baseline.
+
+Full 7.1, 1024 kbps, fresh extraction, decode and encode. No reused
+loudness results or programme digest. Operating system caches were
+uncontrolled. Baseline / combined candidate, seconds:
+extraction 42.67 / 39.42, decode 43.48 / 49.02, metering 601 / 595,
+frame processing 747 / 753, encoder 1352.96 / 1354.01, independent
+verification 19.27 / 19.17 and total 1458.47 / 1461.72. All 237,819
+pairs verified and all 974,106,624 output bytes matched. The 6 s meter
+gain was offset by frame processing. Keep the production baseline.

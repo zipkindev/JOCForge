@@ -100,7 +100,7 @@ impl NormalControlProjectionIdentity for NormalControlAdmInputSnapshot {
     }
 }
 
-type FiniteFrame = Box<[FiniteF32; FRAME_SAMPLES]>;
+pub(super) type FiniteFrame = Box<[FiniteF32; FRAME_SAMPLES]>;
 pub type RawHistoryFrame = [u32; FRAME_SAMPLES];
 type RawFrame = Box<RawHistoryFrame>;
 
@@ -1310,33 +1310,46 @@ fn project_normal_control_rows<P: NormalControlProjectionIdentity>(
 /// Exact finite host-major PCM input; shape and finiteness are validated before retention.
 #[derive(Debug)]
 pub struct CurrentHostPcm {
-    rows: Box<[FiniteFrame]>,
+    rows: Arc<[FiniteFrame]>,
     receipt_sha256: ProviderSha256,
 }
 
 impl CurrentHostPcm {
     pub fn new(rows: Vec<Vec<f32>>) -> Result<Self, SourceFlagsError> {
+        Self::from_samples(rows.into_iter().map(Vec::into_iter))
+    }
+
+    /// Validate a padded host frame directly from the reader's PCM words.
+    pub fn from_words(rows: &[Vec<u32>]) -> Result<Self, SourceFlagsError> {
+        Self::from_samples(
+            rows.iter()
+                .map(|row| row.iter().copied().map(f32::from_bits)),
+        )
+    }
+
+    fn from_samples(
+        rows: impl ExactSizeIterator<Item = impl ExactSizeIterator<Item = f32>>,
+    ) -> Result<Self, SourceFlagsError> {
         if !(MIN_PHYSICAL_HOSTS..=MAX_MAPPABLE_PHYSICAL_HOSTS).contains(&rows.len()) {
             return Err(SourceFlagsError::PcmShape);
         }
-        if rows.iter().any(|row| row.len() != FRAME_SAMPLES) {
-            return Err(SourceFlagsError::PcmShape);
-        }
-        let rows = rows
-            .into_iter()
-            .map(finite_frame)
-            .collect::<Result<Vec<_>, _>>()?
-            .into_boxed_slice();
-        let mut canonical = Vec::with_capacity(rows.len() * FRAME_SAMPLES * 4);
-        for row in &rows {
-            for value in row.as_ref() {
-                canonical.extend_from_slice(&value.to_bits().to_le_bytes());
+        let mut frames = Vec::with_capacity(rows.len());
+        let mut bytes = vec![0; rows.len() * FRAME_SAMPLES * 4];
+        for (row, block) in rows.zip(bytes.chunks_exact_mut(FRAME_SAMPLES * 4)) {
+            let frame = finite_frame(row)?;
+            for (dst, value) in block.chunks_exact_mut(4).zip(frame.iter()) {
+                dst.copy_from_slice(&value.to_bits().to_le_bytes());
             }
+            frames.push(frame);
         }
         Ok(Self {
-            rows,
-            receipt_sha256: ProviderSha256::digest(&canonical),
+            rows: frames.into(),
+            receipt_sha256: ProviderSha256::digest(&bytes),
         })
+    }
+
+    pub(super) fn shared_rows(&self) -> Arc<[FiniteFrame]> {
+        Arc::clone(&self.rows)
     }
 
     fn row(&self, host: HostId) -> &FiniteFrame {
@@ -1374,19 +1387,19 @@ impl BeforeRegularHistory {
         }
         let rows = bits
             .chunks_exact(FRAME_SAMPLES)
-            .map(|row| row.iter().map(|word| f32::from_bits(*word)).collect())
-            .collect();
-        let provider_lineage = owner.provider_lineage();
-        Self::from_rows_with_receipt(
-            SourceFlagsHistoryGeneration::new(owner.generation()),
-            owner.digest(),
-            owner.profile(),
-            &provider_lineage,
-            route,
-            rows,
-        )
+            .map(|row| finite_frame(row.iter().copied().map(f32::from_bits)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self {
+            owner_generation: SourceFlagsHistoryGeneration::new(owner.generation()),
+            owner_digest: owner.digest(),
+            profile_identity: owner.profile(),
+            provider_lineage: owner.provider_lineage(),
+            regular_hosts: route.regular_hosts().to_vec().into_boxed_slice(),
+            rows: rows.into_boxed_slice(),
+        })
     }
 
+    #[cfg(test)]
     fn from_rows_with_receipt(
         owner_generation: SourceFlagsHistoryGeneration,
         owner_digest: SpatialControlDigest,
@@ -1403,7 +1416,7 @@ impl BeforeRegularHistory {
         }
         let rows = rows
             .into_iter()
-            .map(finite_frame)
+            .map(|row| finite_frame(row.into_iter()))
             .collect::<Result<Vec<_>, _>>()?
             .into_boxed_slice();
         Ok(Self {
@@ -1862,15 +1875,10 @@ impl SourceFlagsProducer {
         route: &ValidatedSemanticRoute,
         prefix_writer_sources: &[u8],
     ) -> Result<SourceFlagsValues, SourceFlagsError> {
-        let current_rows = current_pcm_rows
-            .iter()
-            .map(|row| row.iter().copied().map(f32::from_bits).collect())
-            .collect();
-        let current_pcm = CurrentHostPcm::new(current_rows)?;
+        let current_pcm = CurrentHostPcm::from_words(current_pcm_rows)?;
         let history_rows = previous_regular_rows
             .iter()
-            .map(|row| row.iter().copied().map(f32::from_bits).collect::<Vec<_>>())
-            .map(finite_frame)
+            .map(|row| finite_frame(row.iter().copied().map(f32::from_bits)))
             .collect::<Result<Vec<_>, _>>()?;
         let prefix_writers = PrefixWriterSet::new(prefix_writer_sources.to_vec())?;
         compute_source_flags_values(
@@ -2157,12 +2165,11 @@ fn raw_frame(frame: &FiniteFrame) -> RawFrame {
     Box::new(std::array::from_fn(|index| frame[index].to_bits()))
 }
 
-fn finite_frame(row: Vec<f32>) -> Result<FiniteFrame, SourceFlagsError> {
+fn finite_frame(row: impl ExactSizeIterator<Item = f32>) -> Result<FiniteFrame, SourceFlagsError> {
     if row.len() != FRAME_SAMPLES {
         return Err(SourceFlagsError::PcmShape);
     }
     let values = row
-        .into_iter()
         .map(|value| FiniteF32::new(value).map_err(|_| SourceFlagsError::NonfinitePcm))
         .collect::<Result<Vec<_>, _>>()?;
     let boxed = values.into_boxed_slice();
