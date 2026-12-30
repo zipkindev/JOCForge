@@ -1203,3 +1203,39 @@ The follow-up profile (2OhyDqvd, IpBjha3y) measured 2.272 s in the
 receiver and 1.042 s in consumer queue waits. Analysis fell to 0.234 s
 and surround synthesis to 0.314 s. The remaining critical path includes
 2.567 s of installed frontend work and 1.963 s of audio state creation.
+
+## Frontend and receiver state costs, 2026-12-30
+
+Base 53da5669, fresh Flat7x 1024 kbps, 4,690 source frames. The
+instrumented run (f6LePqVd, qKkPDAPJ) took 22.704 s. Across 4,692
+frontend calls the activity check took 0.251 s, rendering 0.637 s and
+the post-window proposal 1.090 s. Across 9,385 state constructions the
+component and LFE prefix took 0.103 s and the receiver suffix plus
+canonical byte construction took 3.490 s. The digest accessor reads
+the digest computed during construction. These intervals overlap
+other work and do not establish the cost of hashing alone.
+
+On the performance cores (7n1LlJo0), base 21.995 s, activity directly
+from input words 21.963 s, grouped raw word writes 22.059 s and base
+21.976 s. The same base with a newer decoder export took 22.347 s.
+All 4,688 pairs matched the reference.
+
+Separate efficiency-core screening (k2JhuufD, v3Oy9B50) ran alongside
+a long measurement on the performance cores. With a four-CPU quota the
+first excerpt took 12.175 s, 11.962 s with parallel input and reader
+preparation, 13.154 s with concurrent installed frontend preparation,
+13.225 s with both, and 12.362 s for base. Further paired input and
+reader trials took 12.506, 12.335, 12.197, 12.387 s and 11.947,
+11.934, 11.937, 12.004 s in candidate, base, base, candidate order.
+The outputs matched. Retain the existing schedule. The next profiling
+question is how much of the receiver suffix time is spent copying the
+same history versus constructing the required digest.
+
+A separate four-CPU efficiency-core trace (M4oBdTID, RPXXla73) matched
+the reference. The 4,693 meter and priming state calls spent 0.278 s
+copying the preserved suffix and 1.405 s building the canonical state
+and digest. The 4,692 frame calls spent 0.713 s encoding the suffix
+and 1.464 s constructing the canonical state and digest. The latter
+includes conversion to a boxed slice. A faster copy can only affect
+the smaller term. Keep the complete digest and test any future
+overlap against the ordered owner receipts.
