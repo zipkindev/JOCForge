@@ -1076,3 +1076,47 @@ extraction, decoding and metering without prior digests or cached results.
 Filesystem caching and competing load can still vary. Next, isolate the
 two state construction paths and their serialization costs with paired
 timings before changing either.
+
+## Spatial state serialization, 2026-12-30
+
+Fresh 1024 kbps Flat7x, Linux six-CPU limit, base 67d1856f. The first
+4,000 metering callbacks (3FdPlRKw, M0tZYVmp) spent 1.433 s in control
+construction and 1.460 s in audio construction. These lanes overlap.
+The join took 1.579 s. Control serialization took about 0.272 s and
+canonical digest construction 0.918 s. Audio encoding took 0.049 s
+for the changing prefix and 0.137 s for the preserved receiver bytes.
+Finalizing the complete audio state including its digest took 1.266 s.
+The instrumented excerpt matched 4,688 reference pairs.
+
+Fresh three-excerpt totals in seconds including encoding:
+- 31GLeVeh: direct diffusion writes 47.053, baseline 46.071.
+- hQ2qJOEo: diffusion writes and shared immutable control data 47.053,
+  adding blockwise audio copy and hashing 45.993, baseline 46.478.
+- pvO2WQpS: shared control data, prior size reservation and direct
+  reader serialization 47.115, baseline 47.590, combined diffusion
+  and audio variant 50.302.
+- 0fdC0OlZ: control changes 45.554, baseline 46.538, audio streaming
+  alone 48.276.
+
+All excerpt outputs matched. The two trace comparisons (m4XPYUy7,
+kxCww4aP, X9C3dc5f, XwZ6eoc7) matched the baseline callback indices,
+lengths and digests for 9,385 control and 9,385 audio states each.
+The control change reuses the already built snapshot and writes the
+reader into the final buffer. The audio path keeps its contiguous copy
+and full digest. Workspace checks (pjbgdrCH) passed with 1,561 tests
+and 5 ignored. Strict Clippy retained eight baseline diagnostics.
+
+The full fresh run (qvhwX5Hx, star-statefresh.txt) took 1883.17 s vs
+1513.92 s. Extraction took 70.98 vs 67.63 s, decoding 63.97 vs 74.21 s,
+and external verification 21.37 vs 19.27 s. JOCForge took 1726.78 vs
+1352.76 s, including metering 720 vs 572 s and frame processing 1001
+vs 774 s. Encoder CPU time was 3589.13 vs 2943.35 s. The ADM digest and
+loudness measurements matched. Independent validation passed for all
+237,819 pairs and all 974,106,624 bytes matched directly (DV89Z33Z).
+
+Host CPU stall pressure reached 53% during encoding with concurrent
+workloads (kgOu2gdk, Din8wR7d, 74YCCJGB). This was a fresh-input run
+under competing load. The slowdown is real, but the comparison cannot
+isolate its cause. Keep this candidate separate from the production
+build. Next, repeat alternating baseline and candidate measurements
+under comparable host load before selecting a release.

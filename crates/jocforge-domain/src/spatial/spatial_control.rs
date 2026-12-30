@@ -406,7 +406,7 @@ pub struct SpatialControlState {
     active_source_ids: Box<[CodecSourceIndex]>,
     clocks: ClockState,
     source_cache: SourceCacheState,
-    event_control_canonical_bytes: Box<[u8]>,
+    event_control_canonical_bytes: Arc<[u8]>,
     render_audio: RenderAudioState,
     feature: FeatureHistoryState,
     targets: TargetState,
@@ -443,7 +443,7 @@ impl SpatialControlState {
                 last_control_snapshot: None,
                 phase_u8: 0,
             },
-            event_control_canonical_bytes: f01e_canonical_bytes.to_vec().into_boxed_slice(),
+            event_control_canonical_bytes: Arc::from(f01e_canonical_bytes),
             render_audio: RenderAudioState {
                 regular_raw_history_bits: vec![0; regular_tail_count * 1_536].into_boxed_slice(),
                 previous_pcm_bits: cold_pcm,
@@ -488,8 +488,12 @@ impl SpatialControlState {
             + self.render_audio.regular_raw_history_bits.len()
             + self.render_audio.previous_pcm_bits.len()
             + self.render_audio.previous_current_rows_bits.len();
-        let mut bytes =
-            Vec::with_capacity(pcm_words * 4 + self.event_control_canonical_bytes.len());
+        // The preceding state also includes the variable-size reader and diffusion histories.
+        let capacity = self
+            .canonical_bytes()
+            .len()
+            .max(pcm_words * 4 + self.event_control_canonical_bytes.len());
+        let mut bytes = Vec::with_capacity(capacity);
         let selected_v6_canonical_shape = self.physical_host_count
             == V6_SELECTED_PHYSICAL_HOST_COUNT
             && self.regular_tail_count == V6_SELECTED_REGULAR_TAIL_COUNT
@@ -574,9 +578,12 @@ impl SpatialControlState {
         push_u32_slice(&mut bytes, &self.targets.previous_attribute_u32);
         bytes.extend_from_slice(&self.targets.active_u8);
 
-        let reader_target_bytes = self.reader_targets.canonical_bytes();
-        push_u32(&mut bytes, reader_target_bytes.len() as u32);
-        bytes.extend_from_slice(&reader_target_bytes);
+        let offset = bytes.len();
+        push_u32(&mut bytes, 0);
+        let start = bytes.len();
+        self.reader_targets.append_canonical(&mut bytes);
+        let length = u32::try_from(bytes.len() - start).expect("reader length fits U32");
+        bytes[offset..start].copy_from_slice(&length.to_le_bytes());
 
         for value in self.matrix_assignment.assignment_i32 {
             bytes.extend_from_slice(&value.to_le_bytes());
@@ -696,14 +703,7 @@ impl SpatialControlState {
         let source_cache = match parts.callback_phase {
             super::post_window_fanout::CallbackPhase::Normal => SourceCacheState {
                 last_normal_physical_pcm_rows_bits: Some(Arc::clone(&pcm_bits)),
-                last_control_snapshot: Some(
-                    parts
-                        .control38_rows
-                        .iter()
-                        .map(PhysicalControlSnapshotRow::from_normal_control)
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                ),
+                last_control_snapshot: Some(callback_control_snapshot),
                 phase_u8: 1,
             },
             super::post_window_fanout::CallbackPhase::FreshZeroInputDrain
@@ -805,7 +805,7 @@ impl SpatialControlState {
                 matrix_f32_bits: projection.matrix_f32_bits().to_vec().into_boxed_slice(),
                 writer_set: projection.writer_set().to_vec().into_boxed_slice(),
             },
-            canonical_bytes: Arc::new(CanonicalStateBytes::new(Vec::new())),
+            canonical_bytes: Arc::clone(&before.canonical_bytes),
             digest: SpatialControlDigest([0; 32]),
         };
         state.refresh_canonical();

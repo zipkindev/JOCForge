@@ -395,8 +395,12 @@ impl ReaderTargetState {
 
     pub(crate) fn canonical_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(9_047);
-        encode_state(self, &mut bytes);
+        self.append_canonical(&mut bytes);
         bytes
+    }
+
+    pub(crate) fn append_canonical(&self, bytes: &mut Vec<u8>) {
+        encode_state(self, bytes);
     }
 }
 
