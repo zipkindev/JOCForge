@@ -15,9 +15,10 @@ use jocforge_application::flat7x_pair_source::{
     CallerOwnedI0CrcrsvSeed, D0Block2PlacementReceipt, Flat7xD0BapParameters, Flat7xD0BsiStructure,
     Flat7xD0PcmFrameSettings, Flat7xI0AudioBlockSeriesError, Flat7xI0FrameAssemblyError,
     Flat7xPairSourceError, I0AudioBlockBudgetProbe, I0AudioBlockSeriesBudget, I0AuxDataInput,
-    I0BapCandidateQ, assemble_flat7x_i0_frame_candidate_from_binding,
+    I0BapCandidateQ, assemble_flat7x_i0_frame_candidate_from_series,
     bind_flat7x_d0_block2_source_receipt, bind_flat7x_pair_source, flat7x_i0_audio_block_policy_v1,
-    produce_flat7x_pair_d0_pcm_frame_candidate, stage_flat7x_pair_d0_pcm_block_series,
+    produce_flat7x_pair_d0_pcm_frame_candidate, produce_i0_audio_block_series_with_probe,
+    stage_flat7x_pair_d0_pcm_block_series,
 };
 use jocforge_application::{
     PreparedJobInput,
@@ -975,15 +976,24 @@ fn encode_pair(
             for block in &mut i0_policy.blocks {
                 block.candidate_q = candidate_q;
             }
-            let candidate = match assemble_flat7x_i0_frame_candidate_from_binding(
-                &binding,
+            let series = produce_i0_audio_block_series_with_probe(
                 frame_candidate.numeric_plan_receipt(),
-                expected_source_generation_receipt,
                 i0_policy,
                 i0_budget,
-                I0AuxDataInput::PadToFrame,
-                CallerOwnedI0CrcrsvSeed { value: false },
-            ) {
+                true,
+                budget_probe.as_ref(),
+            );
+            let candidate = match series
+                .map_err(Flat7xPairSourceError::I0AudioBlockSeries)
+                .and_then(|blocks| {
+                    assemble_flat7x_i0_frame_candidate_from_series(
+                        &binding,
+                        &blocks,
+                        expected_source_generation_receipt,
+                        I0AuxDataInput::PadToFrame,
+                        CallerOwnedI0CrcrsvSeed { value: false },
+                    )
+                }) {
                 Ok(candidate) => candidate,
                 Err(Flat7xPairSourceError::I0AudioBlockSeries(
                     Flat7xI0AudioBlockSeriesError::AudioBlockBudgetExceeded { .. },

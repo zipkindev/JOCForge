@@ -168,6 +168,8 @@ pub fn search_coefficient_cell_for_carriers<const CARRIER_COUNT: usize>(
 }
 
 // Keep the candidate and reduction order; vectorize independent model samples.
+// The borrowed workspace is per worker, separate from the immutable source inputs.
+#[allow(clippy::too_many_arguments)]
 #[multiversion::multiversion(targets("x86_64+avx2"))]
 pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
     provider: &FitScoreProvider,
@@ -208,6 +210,7 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
     } else {
         usize::from(iteration_limit)
     });
+    let penalty = f64::from(f32::from_bits(PENALTY_F32_BITS));
     let mut overall_stage = 0_u8;
     let mut overall_penalized = f64::INFINITY;
     let mut overall_support = [false; CARRIER_COUNT];
@@ -288,7 +291,7 @@ pub(super) fn search_with_prepared_carriers<const CARRIER_COUNT: usize>(
             sparse_stored_word = winner.stored_words[selected];
         }
         let mut penalized_score = winner.score.score();
-        let penalty = f64::from(f32::from_bits(PENALTY_F32_BITS));
+
         for _ in 0..iteration {
             penalized_score *= penalty;
         }
@@ -407,6 +410,10 @@ impl<const CARRIER_COUNT: usize> FitCell<'_, CARRIER_COUNT> {
         }
         let mut trial_words = [ZERO_BITS; CARRIER_COUNT];
         for (trial, stored) in trial_words.iter_mut().zip(stored_words.iter().copied()) {
+            // The center code restores to positive zero at both precisions.
+            if stored == ZERO_BITS {
+                continue;
+            }
             let quantized = quantize_selected_coefficient(f32::from_bits(stored), self.precision)
                 .map_err(CoefficientSearchError::Quantization)?;
             *trial = restore_trial_coefficient(quantized, self.precision)
