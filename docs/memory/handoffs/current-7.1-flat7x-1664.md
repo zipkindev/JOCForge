@@ -972,3 +972,20 @@ and `extreme-overlap*/result.json` under
 a single F03/F04 numerical producer with two typed consumers and compact,
 bounded handoff data. It should avoid preserving full MAIN owner roots
 while retaining separate Meter/MAIN F05 derivation and publication order.
+
+## Flat7x mantissa packing, 2026-12-30
+
+Linux x86-64, six CPU limit, 1024 kbps, warmed loudness cache. The local
+three-excerpt comparison (7,891 frame pairs, baseline b91e4a4d) took 30.564 s
+for the baseline, 30.912 s for byte packing alone, 30.389 s for final residual
+fusion alone, 30.493 s for all three changes and 29.759 s for ordered inputs
+with byte packing. The ordered-only comparison varied between passes
+(30.860 vs 30.090 s and 29.484 vs 30.173 s, control first). All matched.
+The fitter already caches identical trial scores. Residual fusion was dropped.
+
+The winning combination matched the full 237,819-pair reference byte for byte
+and passed independent frame verification. Encode time was 951.74 s with a
+concurrent video encode. Local evidence: excerpt runs ending 854sB6XU,
+98JvWnjm and GqP5NaMF, full run D0DAnLXT and comparison Fiug6e8T.
+Load and cache residency varied; repeat paired full runs at comparable load
+before attributing a throughput change to packing.
