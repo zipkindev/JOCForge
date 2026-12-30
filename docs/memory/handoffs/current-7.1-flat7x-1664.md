@@ -1111,3 +1111,42 @@ matched. The six-CPU baseline took 1,458.47 s. The full comparison
 varies both quota and code. OS caches were uncontrolled. The benchmark
 binary predates formatting and removal of an unnecessary mut binding.
 Next, isolate frame processing stalls with paired short measurements.
+
+## Parallel spatial state preparation, 2026-12-30
+
+Base 0197023d. Fresh 1024 kbps Flat7x, Linux, four-CPU quota.
+The consumer waited 1.281 s for the existing spatial lookahead queue
+over 4,690 source frames (Kt5Z8IZ1, ULx9AaJf). Source staging took
+12.905 s including 1.932 s analysis, 5.266 s dynamics and metadata,
+1.432 s metadata finalization and frame setup, 2.699 s pair processing
+and 1.231 s through the analysis handoff. The spatial producer ran
+concurrently. Separate traces (tNsPSPhT, izFwp1bc, plHob0N1, MXNes4Q4)
+showed 1.684 s control and 5.243 s audio in the spatial finish, 2.478 s
+coefficient search, 2.493 s installed frontend and 1.875 s final
+audio state construction. Do not sum overlapping intervals.
+
+Fresh three-excerpt totals, seconds, all compared byte for byte:
+- Parallel equation rows vs base: 42.424 vs 42.867 and 42.687 vs
+  42.974 in reverse order (3T7wiuaA).
+- Spatial overlap prototype vs base: 41.117 vs 42.864 and 40.997 vs
+  42.740 in reverse order (k4A5sQFg, plHob0N1). The prototype cloned
+  a reader receipt. The final change borrows it and consumes it once.
+- In-place delay and direct PCM words: 42.607 vs 42.756 (ClMlD683).
+- Final spatial overlap: 41.204 vs 42.993 base and 41.228 with
+  parallel equation rows (7xmlb7BB). Keep the spatial change alone.
+- The x86-64-v3 compiler target vs generic with spatial overlap gave
+  41.006 vs 41.924 and 40.363 vs 42.623 (UQK5Ct2s). The target was
+  tested only on the compatible host. Keep it separate from source.
+
+Combined vs base: 40.231 vs 42.020 and 41.116 vs 42.827 in reverse
+order. Both builds matched 9,385 audio and 9,385 control state records
+(36PAMEYy, 4uNeMJGB, dadnEpcI, xtu3l0VF). Workspace tests passed
+1,561 with 5 ignored. Strict Clippy matched prior diagnostics (hWbsEtyU).
+
+Full fresh four-CPU x86-64-v3 run (CEexPX2o, tNWQLMz8): extraction
+39.07 s, decode 40.50 s, meter 523 s, frames 699 s, encoder 1226.29 s,
+verification 19.07 s and total 1325.04 s. All 237,819 pairs verified
+and all 974,106,624 bytes matched. The previous four-CPU generic build
+took 1403.75 s. Compiler target and source both changed. OS caches
+were uncontrolled. Next, time the remaining receiver and fitting work
+separately and measure the producer wait after the overlap change.

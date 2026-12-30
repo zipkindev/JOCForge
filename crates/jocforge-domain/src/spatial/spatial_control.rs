@@ -974,6 +974,30 @@ pub struct SpatialControlAfterProposal {
     reader_target_controls: ReaderTargetControlRows,
 }
 
+pub(super) struct PreparedControlAfter {
+    after_state: SpatialControlState,
+    join_metadata: SpatialControlJoinMetadata,
+    source_flags: SourceFlagsPacket,
+    current_features: CurrentFeaturesPacket,
+}
+
+impl PreparedControlAfter {
+    pub(super) fn with_reader_target(
+        self,
+        reader_target_receipt: Option<ReaderTargetUpdateReceipt>,
+        reader_target_controls: ReaderTargetControlRows,
+    ) -> SpatialControlAfterProposal {
+        SpatialControlAfterProposal {
+            after_state: self.after_state,
+            join_metadata: self.join_metadata,
+            source_flags: self.source_flags,
+            current_features: self.current_features,
+            reader_target_receipt,
+            reader_target_controls,
+        }
+    }
+}
+
 impl SpatialControlAfterProposal {
     pub const fn after_state(&self) -> &SpatialControlState {
         &self.after_state
@@ -1520,14 +1544,12 @@ impl SpatialControlMachine {
         })
     }
 
-    pub(super) fn propose_callback_after(
+    pub(super) fn prepare_callback_after(
         &self,
         transaction_id: CallbackLineageIdentity,
         parts: SpatialControlAfterStateParts,
         current_features: CurrentFeaturesProduced,
-        reader_target_receipt: Option<ReaderTargetUpdateReceipt>,
-        reader_target_controls: ReaderTargetControlRows,
-    ) -> Result<SpatialControlAfterProposal, SpatialControlError> {
+    ) -> Result<PreparedControlAfter, SpatialControlError> {
         let CurrentFeaturesProduced {
             feature_state_proposal,
             packet,
@@ -1558,13 +1580,11 @@ impl SpatialControlMachine {
         )?;
         let mut join_metadata = SpatialControlJoinMetadata::pending_callback(self, transaction_id)?;
         join_metadata.after_digest = after_state.digest();
-        Ok(SpatialControlAfterProposal {
+        Ok(PreparedControlAfter {
             after_state,
             join_metadata,
             source_flags,
             current_features: packet,
-            reader_target_receipt,
-            reader_target_controls,
         })
     }
 
