@@ -87,6 +87,23 @@ mod tests {
     }
 
     #[test]
+    fn changed_bytes_after_sync_cannot_commit_a_batch() {
+        let mut file = Cursor::new(Vec::new());
+        let error = write_batch(
+            &mut file,
+            0,
+            &[1, 2, 3, 4],
+            &AtomicBool::new(false),
+            |file| {
+                file.get_mut()[2] ^= 1;
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn short_write_stops_before_sync_or_readback() {
         use std::io::{Read, Seek, SeekFrom, Write};
         struct PartialFile(Cursor<Vec<u8>>);

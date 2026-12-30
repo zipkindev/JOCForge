@@ -662,7 +662,20 @@ pub(crate) fn stage_source_frame<'pcm>(
     let output_receipt = output_binding_before
         .gtc_receipt_after_source(&output_after, main_callback_transaction.clone())
         .map_err(|error| format!("Output owner receipt: {error}"))?;
-    let append = output_after.durable_append_receipt().map(to_append_summary);
+    let append = match output_after.receipt() {
+        jocforge_application::output_publication::OutputSourceCommitReceipt::ProvisionalPair {
+            au_index,
+            length,
+            ..
+        } => Some(DurableAppendSummary {
+            au_index: au_index.value(),
+            bytes_written: length,
+            crc_residual: 0,
+            file_fsync: false,
+            durable: false,
+        }),
+        _ => output_after.durable_append_receipt().map(to_append_summary),
+    };
     drop(frame_candidate);
 
     let analysis_shared = analysis_stage

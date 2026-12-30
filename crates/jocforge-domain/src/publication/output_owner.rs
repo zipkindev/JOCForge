@@ -1250,6 +1250,35 @@ impl OutputAppendProposal {
         })
     }
 
+    /// Advance the tentative output clock only. No durable receipt exists until the batch is verified.
+    pub fn stage_provisional_pair(
+        self,
+        pair: &Flat7xAuAppendProposal<'_>,
+    ) -> Result<OutputSourceAfterProposal, OutputOwnerError> {
+        let entry = pair.ledger_entry();
+        if self.after_owner.configuration.flat7x_target().is_none()
+            || pair.attempt_id() != self.attempt_id
+            || Some(entry.au_index()) != self.identity.au_index
+            || entry.offset() != self.expected_offset
+            || entry.au_sha256() != &self.frame_sha256
+            || entry.frame_crc_residuals() != (0, 0)
+            || pair.bytes() != self.frame_bytes.as_ref()
+            || self.after_owner.state_digest()? != self.proposed_after_sha256
+        {
+            return Err(OutputOwnerError::DurableReceipt);
+        }
+        Ok(OutputSourceAfterProposal {
+            receipt: OutputSourceCommitReceipt::ProvisionalPair {
+                au_index: entry.au_index(),
+                offset: entry.offset(),
+                length: entry.length(),
+                sha256: self.frame_sha256,
+            },
+            durable_append_receipt: None,
+            after_owner: self.after_owner,
+        })
+    }
+
     pub fn complete(
         self,
         receipt: OutputDurableAppendReceipt,
@@ -1386,6 +1415,12 @@ impl OutputOwnerCommitReceipt {
 pub enum OutputSourceCommitReceipt {
     Suppressed(OutputSuppressedSourceReceipt),
     Published(OutputOwnerCommitReceipt),
+    ProvisionalPair {
+        au_index: PublishedAuIndex,
+        offset: u64,
+        length: u32,
+        sha256: [u8; 32],
+    },
 }
 
 impl OutputSourceCommitReceipt {
@@ -1393,6 +1428,14 @@ impl OutputSourceCommitReceipt {
         match self {
             Self::Suppressed(receipt) => receipt.as_json(),
             Self::Published(receipt) => receipt.as_json(),
+            Self::ProvisionalPair {
+                au_index,
+                offset,
+                length,
+                ..
+            } => json!({
+                "schema":"output-provisional-pair.v1", "au_index":au_index.value(), "offset":offset, "length":length, "durable":false
+            }),
         }
     }
 }

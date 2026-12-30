@@ -488,6 +488,20 @@ mod tests {
     }
 
     #[test]
+    fn tentative_pair_cannot_finalize_or_report_durable_bytes() {
+        let fixture = source_receipted_pair_fixture();
+        let proposal = fixture.append_proposal(fixture.attempt_id()).unwrap();
+        let pending = jocforge_domain::publication::PendingFlat7xBatch::start(proposal);
+        assert!(pending.ready());
+        let owner = pending.into_staging_owner();
+        assert_eq!(owner.durable_length(), 0);
+        assert!(!owner.is_complete());
+        let retired = owner.prepare_finalize().unwrap_err();
+        assert_eq!(retired.durable_length(), 0);
+        assert!(retired.fresh_programme_cold_required());
+    }
+
+    #[test]
     fn batch_releases_the_real_pair_owner_only_after_file_readback() {
         let fixture = source_receipted_pair_fixture();
         let proposal = fixture.append_proposal(fixture.attempt_id()).unwrap();

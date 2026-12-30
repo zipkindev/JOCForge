@@ -1776,6 +1776,10 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
     let flat7x_selected = resolved_joc_profile
         .joc_reconstruction_layout()
         .uses_seven_carriers();
+    #[cfg(not(target_arch = "wasm32"))]
+    if flat7x_selected {
+        staging.enable_pair_batching();
+    }
     let mut flat7x_d0_block2_placement_receipts = 0_u64;
     let mut flat7x_d0_block2_max_container_bytes = 0_u16;
     let mut flat7x_d0_block2_overflow_receipts = 0_u64;
@@ -1878,12 +1882,20 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                     .commit_source_advance(callback_transaction_id, &prepared, advance)
                     .map_err(EncodeRequestError::SourcePipeline)?;
                 roots = next_roots;
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(length) = staging.flush_ready_batch(roots.output(), cancelled)
+                    .map_err(EncodeRequestError::SourcePipeline)? {
+                    roots.record_verified_batch(length).map_err(EncodeRequestError::SourcePipeline)?;
+                    if roots.published_aus() % 512 == 0 || roots.published_aus() == roots.expected_published() {
+                        eprintln!("Flat7x batch verified: published={}/{} bytes={length}", roots.published_aus(), roots.expected_published());
+                    }
+                }
                 match (
                     receipt.append.as_ref(),
                     receipt.flat7x_d0_block2_placement_receipt.as_ref(),
                 ) {
                     (Some(append), Some(placement))
-                        if append.durable && append.au_index == placement.au_index().value() =>
+                        if (append.durable || flat7x_selected) && append.au_index == placement.au_index().value() =>
                     {
                         let payload_sequence = placement.payload_sequence().label();
                         match flat7x_emdf_payload_sequence {
@@ -1961,7 +1973,7 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                         receipt.phase_generation_after,
                     );
                 } else if let Some(append) = receipt.append.as_ref() {
-                    if append.au_index == 0 {
+                    if append.durable && append.au_index == 0 {
                         if let Some(d0) = receipt.flat7x_d0_frame_syntax {
                             eprintln!(
                                 "Flat7x D0 AU0 syntax receipt: audfrm={}..{} skipflde_bit={} skiple_bit={} skiple=1 skipl_bit={} skipl={} emdf={}..{} nauxbits={}..{} auxdatae_bit={} crcrsv_bit={} crc2={}..{}",
@@ -2009,9 +2021,9 @@ fn run_inner(request: EncodeWorkerRequest<'_>) -> Result<RunProduct, EncodeReque
                             },
                         );
                     }
-                    if append.au_index == 0
+                    if append.durable && (append.au_index == 0
                         || append.au_index % 512 == 0
-                        || append.au_index + 1 == roots.expected_published()
+                        || append.au_index + 1 == roots.expected_published())
                     {
                         eprintln!(
                             "AU append committed: g={} callback_tx={} source={} source_tx={} au={} frame_bytes={} crc_residual={} durable={} published={}/{} role_map_assumption={} phase_generation={}->{}",

@@ -17,6 +17,13 @@ pub enum Flat7xBatchError {
     InvalidReadback,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct PendingBytes {
+    pub(super) start: u64,
+    pub(super) units: usize,
+    bytes: Vec<u8>,
+}
+
 /// Only validated proposals can enter the batch. A failed transition consumes the attempt.
 #[must_use]
 pub struct PendingFlat7xBatch {
@@ -27,16 +34,42 @@ pub struct PendingFlat7xBatch {
 }
 
 impl PendingFlat7xBatch {
-    pub fn start(first: Flat7xAuAppendProposal<'_>) -> Self {
-        let start = first.ledger_entry.offset();
-        let mut bytes = Vec::with_capacity(first.bytes().len() * MAX_PENDING_PAIRS);
-        bytes.extend_from_slice(first.bytes());
+    pub fn start(mut first: Flat7xAuAppendProposal<'_>) -> Self {
+        let mut batch = first
+            .after_owner
+            .pending
+            .take()
+            .unwrap_or_else(|| PendingBytes {
+                start: first.ledger_entry.offset(),
+                units: 0,
+                bytes: Vec::with_capacity(first.bytes().len() * MAX_PENDING_PAIRS),
+            });
+        batch.bytes.extend_from_slice(first.bytes());
         Self {
-            start,
-            units: 1,
-            bytes,
+            start: batch.start,
+            units: batch.units + 1,
+            bytes: batch.bytes,
             tentative: first.after_owner,
         }
+    }
+
+    /// Carry the unverified prefix into the next proposal. Ordinary append and
+    /// finalization cannot release an owner with an outstanding prefix.
+    pub fn into_staging_owner(mut self) -> Flat7xAuOutputOwner {
+        self.tentative.pending = Some(PendingBytes {
+            start: self.start,
+            units: self.units,
+            bytes: self.bytes,
+        });
+        self.tentative
+    }
+
+    pub fn attempt_id(&self) -> &str {
+        self.tentative.attempt_id()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.units == MAX_PENDING_PAIRS || self.tentative.is_complete()
     }
 
     pub fn stage(
