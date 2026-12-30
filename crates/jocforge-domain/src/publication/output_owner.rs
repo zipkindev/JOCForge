@@ -428,6 +428,9 @@ struct OutputLedger {
     // Each completed page is immutable. Share its wire bytes between proposals.
     encoded_pages: Arc<Vec<Arc<[u8]>>>,
     tail: Vec<LedgerEntry>,
+    // Only native experimental pairs use a compact, versioned owner state.
+    // The durable ledger itself always retains every entry.
+    pair_root: Option<[u8; 32]>,
 }
 
 impl OutputLedger {
@@ -444,15 +447,48 @@ impl OutputLedger {
             .chain(&self.tail)
     }
 
+    fn pair_ledger() -> Self {
+        Self {
+            pair_root: Some(sha256(b"Flat7xPairLedgerV1\0")),
+            ..Self::default()
+        }
+    }
+
+    fn extend_pair_root(previous: &[u8; 32], entry: &LedgerEntry) -> [u8; 32] {
+        let mut bytes = Vec::with_capacity(86);
+        bytes.extend_from_slice(previous);
+        entry.append_bytes(&mut bytes);
+        sha256(&bytes)
+    }
+
+    fn check_pair_root(&self) -> Result<(), OutputOwnerError> {
+        if let Some(root) = self.pair_root {
+            let replayed = self
+                .iter()
+                .fold(sha256(b"Flat7xPairLedgerV1\0"), |previous, entry| {
+                    Self::extend_pair_root(&previous, entry)
+                });
+            if replayed != root {
+                return Err(OutputOwnerError::FinalizeLedger);
+            }
+        }
+        Ok(())
+    }
+
     fn push(&mut self, entry: LedgerEntry) {
+        if let Some(previous) = self.pair_root {
+            self.pair_root = Some(Self::extend_pair_root(&previous, &entry));
+        }
         self.tail.push(entry);
         if self.tail.len() == Self::PAGE_ENTRIES {
             let page = std::mem::take(&mut self.tail);
-            let mut encoded = Vec::with_capacity(Self::PAGE_ENTRIES * 54);
-            for entry in &page {
-                entry.append_bytes(&mut encoded);
+            if self.pair_root.is_none() {
+                let mut encoded = Vec::with_capacity(Self::PAGE_ENTRIES * 54);
+                for entry in &page {
+                    entry.append_bytes(&mut encoded);
+                }
+                Arc::make_mut(&mut self.encoded_pages).push(Arc::from(encoded));
             }
-            Arc::make_mut(&mut self.encoded_pages).push(Arc::from(encoded));
             Arc::make_mut(&mut self.pages).push(Arc::from(page));
         }
     }
@@ -485,7 +521,12 @@ impl OutputState {
             next_source_index: CodecSourceIndex::new(0),
             published_au_count: 0,
             durable_length: 0,
-            ledger: OutputLedger::default(),
+            ledger: if cfg!(not(target_arch = "wasm32")) && configuration.flat7x_target().is_some()
+            {
+                OutputLedger::pair_ledger()
+            } else {
+                OutputLedger::default()
+            },
             finalized: false,
             product_name: configuration.product_name.clone(),
             final_product_sha256: None,
@@ -510,7 +551,11 @@ impl OutputState {
     }
 
     fn header(&self) -> Result<Vec<u8>, OutputOwnerError> {
-        let mut bytes = b"OutputStateV1\0".to_vec();
+        let mut bytes = if self.ledger.pair_root.is_some() {
+            b"Flat7xOutputStateV2\0".to_vec()
+        } else {
+            b"OutputStateV1\0".to_vec()
+        };
         append_text(&mut bytes, &self.profile_id)?;
         append_text(&mut bytes, &self.attempt_id)?;
         append_text(&mut bytes, &self.staging_name)?;
@@ -549,6 +594,11 @@ impl OutputState {
 
     fn canonical_bytes(&self) -> Result<Vec<u8>, OutputOwnerError> {
         let mut bytes = self.header()?;
+        if let Some(root) = self.ledger.pair_root {
+            bytes.extend_from_slice(&root);
+            self.append_final_fields(&mut bytes)?;
+            return Ok(bytes);
+        }
         bytes.reserve(self.ledger.len() * 54);
         for page in self.ledger.encoded_pages.iter() {
             bytes.extend_from_slice(page);
@@ -567,7 +617,7 @@ pub struct OutputOwner {
     snapshot: std::sync::OnceLock<Arc<CanonicalStateBytes>>,
 }
 
-/// Read-only GTC state-reference view over the complete canonical OutputStateV1.
+/// Read-only GTC reference over OutputStateV1 or the native Flat7xOutputStateV2.
 ///
 /// This carries the owner's current canonical bytes and the instance-specific
 /// cold digest. It creates neither a GTC OwnerReceipt nor a parent commit.
@@ -882,6 +932,7 @@ impl OutputOwner {
                 return Err(OutputOwnerError::FinalizeLedger);
             }
         }
+        self.state.ledger.check_pair_root()?;
         let ledger_sha256 = sha256(&ledger_preimage(&self.state.ledger)?);
         Ok(OutputFinalizeProposal {
             attempt_id: self.state.attempt_id.clone(),
@@ -1725,6 +1776,39 @@ mod ledger_tests {
         }
         state.append_final_fields(&mut expected).unwrap();
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn compact_pair_root_tracks_order_and_rejects_changed_history() {
+        let mut ledger = OutputLedger::pair_ledger();
+        let mut original = OutputLedger::default();
+        let mut expected = sha256(b"Flat7xPairLedgerV1\0");
+        for index in 0..=512 {
+            let item = entry(index, index as u8);
+            let mut bytes = expected.to_vec();
+            item.append_bytes(&mut bytes);
+            expected = sha256(&bytes);
+            ledger.push(item.clone());
+            original.push(item);
+            assert_eq!(ledger.pair_root, Some(expected));
+            if matches!(index, 0 | 127 | 128 | 255 | 256 | 512) {
+                ledger.check_pair_root().unwrap();
+                assert_eq!(
+                    ledger_preimage(&ledger).unwrap(),
+                    ledger_preimage(&original).unwrap()
+                );
+            }
+        }
+        assert!(ledger.encoded_pages.is_empty());
+        let mut other = ledger.clone();
+        other.push(entry(513, 1));
+        assert_ne!(ledger.pair_root, other.pair_root);
+        ledger.check_pair_root().unwrap();
+        ledger.tail[0].frame_sha256[0] ^= 1;
+        assert!(matches!(
+            ledger.check_pair_root(),
+            Err(OutputOwnerError::FinalizeLedger)
+        ));
     }
 
     #[test]
