@@ -118,6 +118,58 @@ pub struct SpatialAudioPostWindowView {
     lineage: PostWindowLineage,
 }
 
+/// The renderer already owns source-major rows. Borrow them through validation
+/// and hashing so the fanout does not need an intermediate flattened buffer.
+pub(super) enum PostWindowSamples<'a> {
+    Flat(Vec<f32>),
+    Rows(&'a [Vec<u32>]),
+}
+
+impl PostWindowSamples<'_> {
+    fn pack(
+        self,
+        expected: usize,
+    ) -> Result<(Arc<[FiniteF32]>, AudioPayloadSha256), PostWindowFanoutError> {
+        let mut hasher = Sha256::new();
+        let mut samples = Vec::with_capacity(expected);
+        let mut bytes = [0; 4096];
+        let mut push = |value: f32| -> Result<(), PostWindowFanoutError> {
+            let sample = FiniteF32::new(value).map_err(map_finite_error)?;
+            let offset = samples.len() % (bytes.len() / 4) * 4;
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            samples.push(sample);
+            if offset + 4 == bytes.len() {
+                hasher.update(bytes);
+            }
+            Ok(())
+        };
+        match self {
+            Self::Flat(values) => {
+                if values.len() != expected {
+                    return Err(PostWindowFanoutError::PayloadShape);
+                }
+                for value in values {
+                    push(value)?;
+                }
+            }
+            Self::Rows(rows) => {
+                if rows.len() != expected / SAMPLES_PER_SOURCE
+                    || rows.iter().any(|row| row.len() != SAMPLES_PER_SOURCE)
+                {
+                    return Err(PostWindowFanoutError::PayloadShape);
+                }
+                for row in rows {
+                    for &word in row {
+                        push(f32::from_bits(word))?;
+                    }
+                }
+            }
+        }
+        hasher.update(&bytes[..(samples.len() % (bytes.len() / 4)) * 4]);
+        Ok((samples.into(), AudioPayloadSha256(hasher.finalize().into())))
+    }
+}
+
 impl PostWindowRenderProposal {
     /// Future spatial-control renderer entry. The producer supplies one complete source-major view.
     #[allow(dead_code)]
@@ -138,7 +190,7 @@ impl PostWindowRenderProposal {
             Some(spatial_control_after_proposal_identity),
             phase,
             source_axis,
-            payload,
+            PostWindowSamples::Flat(payload),
         )
     }
 
@@ -150,7 +202,7 @@ impl PostWindowRenderProposal {
         transaction_id: CallbackLineageIdentity,
         phase: CallbackPhase,
         source_axis: Arc<SourceAxisBinding>,
-        payload: Vec<f32>,
+        payload: PostWindowSamples<'_>,
     ) -> Result<Self, PostWindowFanoutError> {
         let render_identity = Arc::new(
             owner
@@ -177,7 +229,7 @@ impl PostWindowRenderProposal {
         spatial_control_after_proposal_identity: Option<Arc<SpatialControlJoinMetadata>>,
         phase: CallbackPhase,
         source_axis: Arc<SourceAxisBinding>,
-        payload: Vec<f32>,
+        payload: PostWindowSamples<'_>,
     ) -> Result<Self, PostWindowFanoutError> {
         let source_count = u16::try_from(source_axis.source_count())
             .map_err(|_| PostWindowFanoutError::PayloadShape)?;
@@ -201,28 +253,9 @@ impl PostWindowRenderProposal {
         {
             return Err(PostWindowFanoutError::CallbackIdentityMismatch);
         }
-        if payload.len() != expected_samples {
-            return Err(PostWindowFanoutError::PayloadShape);
-        }
-        let mut hasher = Sha256::new();
-        let mut bytes = [0; 1024];
-        for block in payload.chunks(bytes.len() / 4) {
-            for (sample, destination) in block.iter().zip(bytes.chunks_exact_mut(4)) {
-                destination.copy_from_slice(&sample.to_le_bytes());
-            }
-            hasher.update(&bytes[..block.len() * 4]);
-        }
-        let finite_payload: Vec<_> = payload
-            .into_iter()
-            .map(FiniteF32::new)
-            .collect::<Result<_, _>>()
-            .map_err(map_finite_error)?;
-        let digest = hasher.finalize();
-        let mut payload_sha256 = [0; 32];
-        payload_sha256.copy_from_slice(&digest);
-
+        let (payload, payload_sha256) = payload.pack(expected_samples)?;
         Ok(Self {
-            payload: Arc::from(finite_payload.into_boxed_slice()),
+            payload,
             lineage: PostWindowLineage {
                 programme_id: Arc::new(programme_id),
                 attempt,
@@ -232,7 +265,7 @@ impl PostWindowRenderProposal {
                 } else {
                     PostWindowBoundary::ActiveSourceAxisPostWindow3072
                 },
-                payload_sha256: AudioPayloadSha256(payload_sha256),
+                payload_sha256,
                 payload_byte_count: u64::try_from(expected_samples)
                     .unwrap_or(u64::MAX)
                     .saturating_mul(std::mem::size_of::<u32>() as u64),
