@@ -3,6 +3,9 @@
 
 use sha2::{Digest, Sha256};
 
+mod pending_batch;
+pub use pending_batch::{Flat7xBatchError, PendingFlat7xBatch};
+
 use crate::{
     codec::owner::{AcceptedCodecFrame, Flat7xD0SourceGenerationReceipt},
     integrity::crc16::eac3_crc16,
