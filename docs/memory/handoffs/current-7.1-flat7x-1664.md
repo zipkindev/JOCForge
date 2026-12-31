@@ -972,3 +972,270 @@ and `extreme-overlap*/result.json` under
 a single F03/F04 numerical producer with two typed consumers and compact,
 bounded handoff data. It should avoid preserving full MAIN owner roots
 while retaining separate Meter/MAIN F05 derivation and publication order.
+
+## Flat7x mantissa packing, 2026-12-30
+
+Linux x86-64, six CPU limit, 1024 kbps, warmed loudness cache. The local
+three-excerpt comparison (7,891 frame pairs, baseline b91e4a4d) took 30.564 s
+for the baseline, 30.912 s for byte packing alone, 30.389 s for final residual
+fusion alone, 30.493 s for all three changes and 29.759 s for ordered inputs
+with byte packing. The ordered-only comparison varied between passes
+(30.860 vs 30.090 s and 29.484 vs 30.173 s, control first). All matched.
+The fitter already caches identical trial scores. Residual fusion was dropped.
+
+The winning combination matched the full 237,819-pair reference byte for byte
+and passed independent frame verification. Encode time was 951.74 s with a
+concurrent video encode. Local evidence: excerpt runs ending 854sB6XU,
+98JvWnjm and GqP5NaMF, full run D0DAnLXT and comparison Fiug6e8T.
+Load and cache residency varied; repeat paired full runs at comparable load
+before attributing a throughput change to packing.
+
+## Native ADM first-pass hashing, 2026-12-30
+
+The opt-in fresh-input path uses a private, attempt-scoped measurement
+identity. It hashes the full RIFF during metering, reparses the same handle,
+checks the metadata and extent, and binds this attempt's measurement to the
+actual digest. The encode pass verifies that digest before finalization. The
+initial scan does not read or write a persistent measurement. An independent
+expected-input-sha256 option supports callers with an existing digest.
+
+Three cold excerpts (7,891 pairs) matched the reference; elapsed times were
+33.385, 11.587 and 11.238 s. The full cold test on Linux with a six-CPU cap,
+1024 kbps and no prior measurement took 42.72 s for packet extraction, 53.58 s
+for decoder export, 1537.45 s for JOCForge including 674 s of metering and
+856 s of frame processing, then 21.17 s for independent verification. Total
+1655.04 s including setup. All 237,819 pairs and 974,106,624 bytes matched.
+Local scratch evidence: 6wJn9WMf, ZmZyt7Vd, firstpass.py and star-firstpass.txt.
+A modified byte was rejected with the expected-digest option on cache hit
+(3zV1Su8x); a wrong digest on a miss also prevented a cache write (AqPKZrZ4).
+
+Requested reads reached 23.33 GB just after metering on a 23.08 GB input,
+consistent with eliminating the separate preflight scan. Average CPU use
+was about 1.36 cores during metering and 2.75 during frame processing.
+No matched cold full control was run, so wall-time savings remain unknown.
+The next profile should isolate independent metering lanes and repeated
+window copies, while retaining the ordered callback history.
+
+## Meter window sharing, 2026-12-30
+
+Cold 1024 kbps Flat7x, Linux six-CPU limit. The instrumented excerpt
+(jcdc0ZNt, 4,000 callbacks) spent 3.10 s in frontend features and 4.40 s
+in spatial processing. True-peak and energy filtering took 0.41 s combined.
+Three-excerpt elapsed totals in seconds, including the complete fresh-input
+encode, were 50.093 vs 51.773 for shared windows vs control (d6w6AJ4M),
+57.398 for parallel true-peak and energy filters and 52.089 for parallel
+mixing vs 50.609 control (zjxdZf3A), and 51.602 for shared windows with
+parallel mixing vs 49.223 for shared windows alone and 49.711 control
+(fKb1n1t8). All bytes matched. Only window sharing was retained.
+
+The fresh full run (EOnL7PkL, star-meterwindow.txt) took 1591.62 s vs
+1655.04 s at b1be509d. Extraction took 45.04 vs 42.72 s and decoding
+87.70 vs 53.58 s. JOCForge took 1439.12 vs 1537.45 s including metering
+641 vs 674 s and frame processing 787 vs 856 s. External verification
+took 19.57 vs 21.17 s. All 237,819 pairs passed and the 974,106,624-byte
+outputs matched directly (dmuHNhGe). The requested byte totals were similar,
+but physical read accounting differed. The paired excerpts give weaker
+evidence of a speedup than the single full comparison. Profile the spatial
+component and feature paths before adding more fine-grained dispatch.
+
+## Spatial window and component processing, 2026-12-30
+
+Cold 1024 kbps Flat7x, Linux six-CPU limit, base 5d80feaa. The first
+4,000 metering callbacks (ijKubPMk, spdetail) spent 1.589 s in the joined
+control and audio state finish, 1.086 s on the shared post-window payload,
+0.099 s on source flags, 0.364 s on features, 0.657 s on component preview
+and 0.635 s in the joined reader and component work. These are elapsed
+intervals, not separate CPU totals. The instrumented excerpt matched all
+4,688 reference pairs.
+
+Three fresh-input excerpt totals in seconds, including the encode:
+- eY85lO0A: block packing 43.701, control 45.158.
+- ipBVcSWQ: packing plus state capacity reservation 44.403, control
+  43.609, packing alone 43.389.
+- 5JFMAghj: packing plus sequential component row access 43.979, adding
+  fused feature weighting 44.291, parallel packing 45.734, packing alone
+  45.796.
+- tH7BL42C: combined packing and component changes 46.125, generic
+  packing alone 46.421, control 46.949.
+
+All excerpt outputs matched byte for byte. Retain block packing with one
+shared allocation and contiguous component history reads and writes.
+Keep the existing ordered feature sums and canonical state serialization.
+The short runs varied, so the full comparison alone cannot establish a
+causal speedup. Workspace checks (2QLBzLvS) passed with 1,561 tests and
+5 ignored. Strict Clippy still reports the eight baseline diagnostics.
+
+The fresh full run (8SptCVQ8, star-spatialfresh.txt) took 1513.92 s
+vs 1591.62 s. Extraction took 67.63 vs 45.04 s, decoder export 74.21
+vs 87.70 s and independent verification 19.27 vs 19.57 s. JOCForge
+took 1352.76 vs 1439.12 s, including metering 572 vs 641 s and frame
+processing 774 vs 787 s. The ADM digests and programme measurements
+matched. All 237,819 pairs passed verification and all 974,106,624 bytes
+matched the previous output directly (H1Yj0msL). Both runs used fresh
+extraction, decoding and metering without prior digests or cached results.
+Filesystem caching and competing load can still vary. Next, isolate the
+two state construction paths and their serialization costs with paired
+timings before changing either.
+
+## Native metering read-ahead, 2026-12-30
+
+Base 67d1856f. Three excerpts spanning about 4.2 minutes, Flat7x at
+1024 kbps, fresh input for each invocation. All output bytes matched.
+Rotating the CPU quota per excerpt gave 44.025, 43.889 and 45.141 s
+at 4, 6 and 8 CPUs respectively (ULilUk7Z). The repeat at 4 and 6
+took 43.605 and 46.296 s (2puP1gCh). These are quota limits, not
+dedicated cores. The timings vary enough to favor testing at four
+without claiming a general optimum.
+
+Four-CPU runs, seconds across the same three excerpts:
+- Minimum fit batch 1 / 4 / 2: 44.297 / 43.876 / 42.984 (jLtbg9iT).
+- Native read-ahead / baseline: 42.978 / 44.278 (cWyfMsWe).
+- Baseline / read-ahead / batch 2: 43.687 / 42.425 / 44.650 (KmZbN8XX).
+- Read-ahead plus batch 2 / read-ahead / baseline: 42.922 / 42.420 /
+  42.683. At six CPUs, baseline / read-ahead / combined: 44.226 /
+  42.798 / 43.077 (kxKrbuOK).
+
+Retain batch 4. The producer stages PCM proposals in a bounded channel.
+The consumer validates cursor identity and advances callback state in
+order. Browser execution remains synchronous. Final read-ahead build,
+4 CPUs, 42.598 s vs 44.452 s. All 9,385 control and 9,385 audio state
+records matched (Tb3xir5C, OD2QOoKD). Workspace checks passed with
+1,561 tests passed and 5 ignored. Strict Clippy diagnostics matched
+the existing baseline (3O3FOkvq).
+
+One fresh full run (Y47r3lOX, mndaWp13) using the four-CPU quota
+took 40.62 s extraction, 43.52 s decoding, 1,300.50 s encoding
+(532 s metering, 764 s frames), 19.07 s verification and 1,403.75 s
+overall. All 237,819 frame pairs passed and all 974,106,624 bytes
+matched. The six-CPU baseline took 1,458.47 s. The full comparison
+varies both quota and code. OS caches were uncontrolled. The benchmark
+binary predates formatting and removal of an unnecessary mut binding.
+Next, isolate frame processing stalls with paired short measurements.
+
+## Parallel spatial state preparation, 2026-12-30
+
+Base 0197023d. Fresh 1024 kbps Flat7x, Linux, four-CPU quota.
+The consumer waited 1.281 s for the existing spatial lookahead queue
+over 4,690 source frames (Kt5Z8IZ1, ULx9AaJf). Source staging took
+12.905 s including 1.932 s analysis, 5.266 s dynamics and metadata,
+1.432 s metadata finalization and frame setup, 2.699 s pair processing
+and 1.231 s through the analysis handoff. The spatial producer ran
+concurrently. Separate traces (tNsPSPhT, izFwp1bc, plHob0N1, MXNes4Q4)
+showed 1.684 s control and 5.243 s audio in the spatial finish, 2.478 s
+coefficient search, 2.493 s installed frontend and 1.875 s final
+audio state construction. Do not sum overlapping intervals.
+
+Fresh three-excerpt totals, seconds, all compared byte for byte:
+- Parallel equation rows vs base: 42.424 vs 42.867 and 42.687 vs
+  42.974 in reverse order (3T7wiuaA).
+- Spatial overlap prototype vs base: 41.117 vs 42.864 and 40.997 vs
+  42.740 in reverse order (k4A5sQFg, plHob0N1). The prototype cloned
+  a reader receipt. The final change borrows it and consumes it once.
+- In-place delay and direct PCM words: 42.607 vs 42.756 (ClMlD683).
+- Final spatial overlap: 41.204 vs 42.993 base and 41.228 with
+  parallel equation rows (7xmlb7BB). Keep the spatial change alone.
+- The x86-64-v3 compiler target vs generic with spatial overlap gave
+  41.006 vs 41.924 and 40.363 vs 42.623 (UQK5Ct2s). The target was
+  tested only on the compatible host. Keep it separate from source.
+
+Combined vs base: 40.231 vs 42.020 and 41.116 vs 42.827 in reverse
+order. Both builds matched 9,385 audio and 9,385 control state records
+(36PAMEYy, 4uNeMJGB, dadnEpcI, xtu3l0VF). Workspace tests passed
+1,561 with 5 ignored. Strict Clippy matched prior diagnostics (hWbsEtyU).
+
+Full fresh four-CPU x86-64-v3 run (CEexPX2o, tNWQLMz8): extraction
+39.07 s, decode 40.50 s, meter 523 s, frames 699 s, encoder 1226.29 s,
+verification 19.07 s and total 1325.04 s. All 237,819 pairs verified
+and all 974,106,624 bytes matched. The previous four-CPU generic build
+took 1403.75 s. Compiler target and source both changed. OS caches
+were uncontrolled. Next, time the remaining receiver and fitting work
+separately and measure the producer wait after the overlap change.
+
+## Receiver channels and CPU affinity, 2026-12-30
+
+Base fe13ee85, x86-64-v3, fresh 1024 kbps Flat7x, Linux. On the
+4,690-frame excerpt (lkAcncCf, b3nQQ7EQ), receiver work took 2.489 s
+and queue waits totaled 0.734 s. Receiver analysis and surround
+synthesis took 0.394 and 0.425 s. The two overlap with work on the
+consumer. The 4 vs 8 CPU profiles (4x0Z7C0d, PEE3jz0O, xdMAWDA5)
+showed QMF and fitting falling from 3.817 to 2.579 s but receiver
+work staying at 2.497 vs 2.539 s. Queue waits rose from 0.534 to
+1.344 s. Sampled thread CPU totals were 13.26 vs 14.20 s in metering
+and 36.35 vs 41.47 s during frame processing (kpkgGPcv).
+
+Three-excerpt totals in seconds. All candidate bytes matched:
+- Four CPUs, base 40.412, parallel analysis 41.392, surround 39.829,
+  both 40.630. Surround repeats 40.428 vs 40.339 and 39.762 vs 40.809
+  (BwDSELPx, oDCn2EjU).
+- Two excerpts, QMF row reuse 31.899, base 32.208, parallel
+  preconditioning 32.365 and in-place LFE 32.604 (IHLb8Rfx).
+  Ring and delay 32.586, base 31.699, FIR 33.620 (YKE6XwXp).
+  Three excerpts, slot reuse with surround 40.704, base 40.563,
+  QMF row reuse with surround 40.147 (ZjKsQrea).
+- Four CPUs, unrestricted 40.226, four fixed performance cores 42.620,
+  all performance cores 38.845 (9h4mSQoN). Repeat unrestricted 40.510,
+  all performance cores 39.049. Same set at 6 CPUs 38.277, 8 CPUs
+  37.561. QMF row reuse with surround at 4 CPUs 38.458 (QHqXhMyz).
+- Eight CPUs on the performance set, generic v3 37.387, thin LTO
+  38.310, LTO with QMF row reuse and surround 38.429. Four CPUs
+  thin LTO 39.657 (a8Q8drBc). Keep default link settings.
+- Eight CPUs on the performance set, base vs both receiver changes:
+  38.756 vs 37.670, 37.938 vs 37.689, 37.636 vs 37.297, 37.610 vs
+  37.157 (KQpX4s46, uCcyKgj0, 20leWgaB, s8yAjwNI). The first two
+  passes also tested surround alone (37.529 and 38.106), and the first
+  included QMF row reuse plus surround (38.370). Unrestricted 8 CPUs
+  took 40.048 and one thread per performance core took 46.484.
+  Keep the shared CPU set and both independent channel groups.
+
+The eight-CPU build matched all 9,385 audio and 9,385 control state
+records (Kcy50jwF, Krjd9h9S). Workspace checks passed, 1,561 tests
+passed and 5 ignored. Strict Clippy diagnostics were unchanged
+(1K0rvic4). The full fresh run (3WdisXJq) took 37.62 s extraction,
+46.21 s decoding, 1141.21 s encoding including 493 s metering and
+643 s frame processing, and 18.97 s verification. Total 1244.06 s vs
+1325.04 s on the prior four-CPU run. The code and CPU scheduling both
+changed. OS caches were uncontrolled. All 237,819 frame pairs passed
+and all 974,106,624 bytes matched directly. Next, remeasure producer
+waits with both receiver changes and isolate the time spent in the
+ordered frontend and state preparation paths.
+
+The follow-up profile (2OhyDqvd, IpBjha3y) measured 2.272 s in the
+receiver and 1.042 s in consumer queue waits. Analysis fell to 0.234 s
+and surround synthesis to 0.314 s. The remaining critical path includes
+2.567 s of installed frontend work and 1.963 s of audio state creation.
+
+## Frontend and receiver state costs, 2026-12-30
+
+Base 53da5669, fresh Flat7x 1024 kbps, 4,690 source frames. The
+instrumented run (f6LePqVd, qKkPDAPJ) took 22.704 s. Across 4,692
+frontend calls the activity check took 0.251 s, rendering 0.637 s and
+the post-window proposal 1.090 s. Across 9,385 state constructions the
+component and LFE prefix took 0.103 s and the receiver suffix plus
+canonical byte construction took 3.490 s. The digest accessor reads
+the digest computed during construction. These intervals overlap
+other work and do not establish the cost of hashing alone.
+
+On the performance cores (7n1LlJo0), base 21.995 s, activity directly
+from input words 21.963 s, grouped raw word writes 22.059 s and base
+21.976 s. The same base with a newer decoder export took 22.347 s.
+All 4,688 pairs matched the reference.
+
+Separate efficiency-core screening (k2JhuufD, v3Oy9B50) ran alongside
+a long measurement on the performance cores. With a four-CPU quota the
+first excerpt took 12.175 s, 11.962 s with parallel input and reader
+preparation, 13.154 s with concurrent installed frontend preparation,
+13.225 s with both, and 12.362 s for base. Further paired input and
+reader trials took 12.506, 12.335, 12.197, 12.387 s and 11.947,
+11.934, 11.937, 12.004 s in candidate, base, base, candidate order.
+The outputs matched. Retain the existing schedule. The next profiling
+question is how much of the receiver suffix time is spent copying the
+same history versus constructing the required digest.
+
+A separate four-CPU efficiency-core trace (M4oBdTID, RPXXla73) matched
+the reference. The 4,693 meter and priming state calls spent 0.278 s
+copying the preserved suffix and 1.405 s building the canonical state
+and digest. The 4,692 frame calls spent 0.713 s encoding the suffix
+and 1.464 s constructing the canonical state and digest. The latter
+includes conversion to a boxed slice. A faster copy can only affect
+the smaller term. Keep the complete digest and test any future
+overlap against the ordered owner receipts.
