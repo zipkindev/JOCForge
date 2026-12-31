@@ -1,4 +1,4 @@
-# JOCForge 1.3.0 · zipkindev stable build 1
+# JOCForge 1.3.0 · Optimized Linux x86-64-v3 · Build 1
 
 This release packages the native encoder for **Linux x86-64-v3**. It is based
 on upstream JOCForge 1.3.0. The tested encoder revision is
